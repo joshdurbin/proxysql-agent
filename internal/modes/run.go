@@ -10,6 +10,7 @@ import (
 	"github.com/joshdurbin/proxysql-agent/internal/mysqlsource"
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/promotion"
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/repository"
+	queryrulesreconcile "github.com/joshdurbin/proxysql-agent/internal/reconcile/queryrules"
 	serversreconcile "github.com/joshdurbin/proxysql-agent/internal/reconcile/servers"
 	usersreconcile "github.com/joshdurbin/proxysql-agent/internal/reconcile/users"
 	"github.com/joshdurbin/proxysql-agent/internal/sqlclient"
@@ -211,6 +212,19 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 			userReconciler = reconciler
 		}
 
+		var queryRulesReconciler *queryrulesreconcile.Reconciler
+		if txRunner != nil && promotionManager != nil {
+			reconciler, err := queryrulesreconcile.NewReconciler(
+				txRunner,
+				promotionManager,
+				logger.With().Str("component", "query-rule-reconciler").Logger(),
+			)
+			if err != nil {
+				return err
+			}
+			queryRulesReconciler = reconciler
+		}
+
 		watcher := consulClient.NewWatcher()
 		serviceChanges := make(chan consulwatch.ServiceChange, 4)
 		kvChanges := make(chan consulwatch.KVChange, 4)
@@ -316,6 +330,23 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 						Uint64("index", change.Index).
 						Int("pair_count", len(change.Pairs)).
 						Msg("received kv change event")
+
+					if queryRulesReconciler != nil {
+						desired, err := queryrulesreconcile.ParseKVPolicies(change.Prefix, cfg.ClusterName, change.Pairs)
+						if err != nil {
+							consulLogger.Error().Err(err).Msg("failed to parse query rule policies from consul kv payload")
+							continue
+						}
+						summary, err := queryRulesReconciler.Reconcile(ctx, desired)
+						if err != nil {
+							consulLogger.Error().Err(err).Msg("query rule reconcile failed")
+							continue
+						}
+						consulLogger.Info().
+							Int("upserts", summary.Upserts).
+							Int("deletes", summary.Deletes).
+							Msg("query rule reconcile completed")
+					}
 				}
 			}
 		}()
