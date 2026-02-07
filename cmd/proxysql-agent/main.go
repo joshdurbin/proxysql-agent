@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/joshdurbin/proxysql-agent/internal/config"
@@ -125,16 +125,33 @@ func runDryRun(args []string) error {
 }
 
 func parseModeFlag(args []string) (config.Mode, []string, error) {
-	fs := flag.NewFlagSet("mode", flag.ContinueOnError)
-	modeValue := fs.String("mode", string(config.ModeAgent), "mode to validate: agent or stats")
-	if err := fs.Parse(args); err != nil {
-		return "", nil, err
+	mode := config.ModeAgent
+	remaining := make([]string, 0, len(args))
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--mode":
+			if i+1 >= len(args) {
+				return "", nil, errors.New("--mode requires a value")
+			}
+			parsed, err := config.ParseMode(args[i+1])
+			if err != nil {
+				return "", nil, err
+			}
+			mode = parsed
+			i++
+		case strings.HasPrefix(arg, "--mode="):
+			value := strings.TrimSpace(strings.TrimPrefix(arg, "--mode="))
+			parsed, err := config.ParseMode(value)
+			if err != nil {
+				return "", nil, err
+			}
+			mode = parsed
+		default:
+			remaining = append(remaining, arg)
+		}
 	}
 
-	mode, err := config.ParseMode(*modeValue)
-	if err != nil {
-		return "", nil, err
-	}
-
-	return mode, fs.Args(), nil
+	return mode, remaining, nil
 }

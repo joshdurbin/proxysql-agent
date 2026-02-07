@@ -1,13 +1,17 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 type Mode string
@@ -28,30 +32,126 @@ func ParseMode(raw string) (Mode, error) {
 }
 
 type SQLRetryConfig struct {
-	MaxRetries     int
-	InitialBackoff time.Duration
-	MaxBackoff     time.Duration
-	Jitter         time.Duration
-	PingInterval   time.Duration
+	MaxRetries     int           `yaml:"max_retries"`
+	InitialBackoff time.Duration `yaml:"initial_backoff"`
+	MaxBackoff     time.Duration `yaml:"max_backoff"`
+	Jitter         time.Duration `yaml:"jitter"`
+	PingInterval   time.Duration `yaml:"ping_interval"`
 }
 
 type SQLConfig struct {
-	Enabled          bool
-	Driver           string
-	DSN              string
-	MaxOpenConns     int
-	MaxIdleConns     int
-	ConnMaxLifetime  time.Duration
-	OperationTimeout time.Duration
-	Retry            SQLRetryConfig
+	Enabled          bool           `yaml:"enabled"`
+	Driver           string         `yaml:"driver"`
+	DSN              string         `yaml:"dsn"`
+	MaxOpenConns     int            `yaml:"max_open_conns"`
+	MaxIdleConns     int            `yaml:"max_idle_conns"`
+	ConnMaxLifetime  time.Duration  `yaml:"conn_max_lifetime"`
+	OperationTimeout time.Duration  `yaml:"operation_timeout"`
+	Retry            SQLRetryConfig `yaml:"retry"`
+}
+
+type HostgroupPair struct {
+	Writer int `yaml:"writer"`
+	Reader int `yaml:"reader"`
+}
+
+type HostgroupPoolConfig struct {
+	Name             string   `yaml:"name"`
+	WriterHostgroup  int      `yaml:"writer_hostgroup"`
+	ReaderHostgroup  int      `yaml:"reader_hostgroup"`
+	MaxConnections   int      `yaml:"max_connections"`
+	InitConnect      string   `yaml:"init_connect"`
+	Usernames        []string `yaml:"usernames"`
+	UsernamePatterns []string `yaml:"username_patterns"`
+	ServiceClasses   []string `yaml:"service_classes"`
+}
+
+type HostgroupProliferationConfig struct {
+	BasePairStart HostgroupPair         `yaml:"base_pair_start"`
+	PairIncrement int                   `yaml:"pair_increment"`
+	Pools         []HostgroupPoolConfig `yaml:"pools"`
+	ServicesPool  string                `yaml:"services_pool"`
+}
+
+type ResourceGroupConfig struct {
+	Name            string `yaml:"name"`
+	WriterHostgroup int    `yaml:"writer_hostgroup"`
+	ReaderHostgroup int    `yaml:"reader_hostgroup"`
+	InitConnect     string `yaml:"init_connect"`
+}
+
+type LBInterfacesConfig struct {
+	ReadWrite string `yaml:"read_write"`
+	ReadOnly  string `yaml:"read_only"`
+}
+
+type LBHostgroupMappingConfig struct {
+	ReadWrite int `yaml:"read_write"`
+	ReadOnly  int `yaml:"read_only"`
+}
+
+type FrontendRegexRuleConfig struct {
+	Name             string `yaml:"name"`
+	Pattern          string `yaml:"pattern"`
+	MaxConnections   int    `yaml:"max_connections"`
+	DefaultHostgroup int    `yaml:"default_hostgroup"`
+}
+
+type FrontendLimitsConfig struct {
+	DefaultMaxConnections int                       `yaml:"default_max_connections"`
+	RegexRules            []FrontendRegexRuleConfig `yaml:"regex_rules"`
+}
+
+type UserSyncConfig struct {
+	RetentionTTL   time.Duration `yaml:"retention_ttl"`
+	StateDBPath    string        `yaml:"state_db_path"`
+	WriterPriority bool          `yaml:"writer_priority"`
+}
+
+type SyncIntervalsConfig struct {
+	ServiceWatchFallback time.Duration `yaml:"service_watch_fallback"`
+	UserSync             time.Duration `yaml:"user_sync"`
+	FullReconcile        time.Duration `yaml:"full_reconcile"`
+}
+
+type QueryProbeConfig struct {
+	Name    string        `yaml:"name"`
+	Target  string        `yaml:"target"`
+	Query   string        `yaml:"query"`
+	Timeout time.Duration `yaml:"timeout"`
+}
+
+type HealthConfig struct {
+	ConfigStalenessThreshold time.Duration      `yaml:"config_staleness_threshold"`
+	QueryProbes              []QueryProbeConfig `yaml:"query_probes"`
+}
+
+type ResilienceConfig struct {
+	ProxySQL SQLRetryConfig `yaml:"proxysql"`
 }
 
 type Config struct {
-	Mode                Mode
-	HTTPAddr            string
-	LogLevel            string
-	ReadinessRequireSQL bool
-	SQL                 SQLConfig
+	Mode                Mode   `yaml:"-"`
+	ConfigPath          string `yaml:"-"`
+	ClusterName         string `yaml:"cluster_name"`
+	UpstreamService     string `yaml:"upstream_service"`
+	HTTPAddr            string `yaml:"http_addr"`
+	LogLevel            string `yaml:"log_level"`
+	ReadinessRequireSQL bool   `yaml:"readiness_require_sql"`
+
+	SQL                    SQLConfig                    `yaml:"sql"`
+	HostgroupProliferation HostgroupProliferationConfig `yaml:"hostgroup_proliferation"`
+	ResourceGroups         []ResourceGroupConfig        `yaml:"resource_groups"`
+	LBInterfaces           LBInterfacesConfig           `yaml:"lb_interfaces"`
+	LBHostgroupMapping     LBHostgroupMappingConfig     `yaml:"lb_hostgroup_mapping"`
+	FrontendLimits         FrontendLimitsConfig         `yaml:"frontend_limits"`
+	UserSync               UserSyncConfig               `yaml:"user_sync"`
+	SyncIntervals          SyncIntervalsConfig          `yaml:"sync_intervals"`
+	QueryCachePrefix       string                       `yaml:"query_cache_prefix"`
+	PromoteSaveToDisk      bool                         `yaml:"promote_save_to_disk"`
+	DryRun                 bool                         `yaml:"dry_run"`
+	Health                 HealthConfig                 `yaml:"health"`
+	Resilience             ResilienceConfig             `yaml:"resilience"`
 }
 
 func Default(mode Mode) Config {
@@ -65,6 +165,8 @@ func Default(mode Mode) Config {
 
 	cfg := Config{
 		Mode:                mode,
+		ClusterName:         envOrDefault("PROXYSQL_AGENT_CLUSTER_NAME", "db-default"),
+		UpstreamService:     envOrDefault("PROXYSQL_AGENT_UPSTREAM_SERVICE", "db-default"),
 		HTTPAddr:            envOrDefault("PROXYSQL_AGENT_HTTP_ADDR", ":8080"),
 		LogLevel:            envOrDefault("PROXYSQL_AGENT_LOG_LEVEL", "info"),
 		ReadinessRequireSQL: envBoolOrDefault("PROXYSQL_AGENT_READINESS_REQUIRE_SQL", false),
@@ -78,6 +180,51 @@ func Default(mode Mode) Config {
 			OperationTimeout: envDurationOrDefault("PROXYSQL_AGENT_SQL_OPERATION_TIMEOUT", 3*time.Second),
 			Retry:            retry,
 		},
+		HostgroupProliferation: HostgroupProliferationConfig{
+			BasePairStart: HostgroupPair{Writer: 1, Reader: 2},
+			PairIncrement: 2,
+			Pools: []HostgroupPoolConfig{
+				{
+					Name:            "services",
+					WriterHostgroup: 1,
+					ReaderHostgroup: 2,
+					MaxConnections:  300,
+				},
+			},
+			ServicesPool: "services",
+		},
+		LBInterfaces: LBInterfacesConfig{
+			ReadWrite: envOrDefault("PROXYSQL_AGENT_LB_READ_WRITE", "127.0.0.1"),
+			ReadOnly:  envOrDefault("PROXYSQL_AGENT_LB_READ_ONLY", "127.0.0.2"),
+		},
+		LBHostgroupMapping: LBHostgroupMappingConfig{
+			ReadWrite: 1,
+			ReadOnly:  2,
+		},
+		FrontendLimits: FrontendLimitsConfig{
+			DefaultMaxConnections: envIntOrDefault("PROXYSQL_AGENT_FRONTEND_DEFAULT_MAX_CONNECTIONS", 1000),
+			RegexRules:            []FrontendRegexRuleConfig{},
+		},
+		UserSync: UserSyncConfig{
+			RetentionTTL:   envDurationOrDefault("PROXYSQL_AGENT_USER_RETENTION_TTL", time.Hour),
+			StateDBPath:    envOrDefault("PROXYSQL_AGENT_USER_STATE_DB_PATH", "/var/lib/proxysql-agent/users-state.db"),
+			WriterPriority: envBoolOrDefault("PROXYSQL_AGENT_USER_WRITER_PRIORITY", true),
+		},
+		SyncIntervals: SyncIntervalsConfig{
+			ServiceWatchFallback: envDurationOrDefault("PROXYSQL_AGENT_SYNC_SERVICE_WATCH_FALLBACK", 30*time.Second),
+			UserSync:             envDurationOrDefault("PROXYSQL_AGENT_SYNC_USER", 60*time.Second),
+			FullReconcile:        envDurationOrDefault("PROXYSQL_AGENT_SYNC_FULL_RECONCILE", 5*time.Minute),
+		},
+		QueryCachePrefix:  envOrDefault("PROXYSQL_AGENT_QUERY_CACHE_PREFIX", "proxysql/query-rules/by-db-cluster"),
+		PromoteSaveToDisk: envBoolOrDefault("PROXYSQL_AGENT_PROMOTE_SAVE_TO_DISK", false),
+		DryRun:            envBoolOrDefault("PROXYSQL_AGENT_DRY_RUN", false),
+		Health: HealthConfig{
+			ConfigStalenessThreshold: envDurationOrDefault("PROXYSQL_AGENT_HEALTH_CONFIG_STALENESS_THRESHOLD", 2*time.Minute),
+			QueryProbes:              []QueryProbeConfig{},
+		},
+		Resilience: ResilienceConfig{
+			ProxySQL: retry,
+		},
 	}
 
 	if strings.TrimSpace(cfg.SQL.DSN) != "" {
@@ -90,10 +237,25 @@ func Default(mode Mode) Config {
 func Load(mode Mode, args []string) (Config, error) {
 	cfg := Default(mode)
 
+	configPath, err := findConfigPathArg(args)
+	if err != nil {
+		return Config{}, err
+	}
+
+	if configPath != "" {
+		if err := applyConfigFile(&cfg, configPath); err != nil {
+			return Config{}, err
+		}
+		cfg.ConfigPath = configPath
+	}
+
 	fs := flag.NewFlagSet(string(mode), flag.ContinueOnError)
+	fs.StringVar(&cfg.ConfigPath, "config", cfg.ConfigPath, "Path to YAML config file")
 	fs.StringVar(&cfg.HTTPAddr, "http-addr", cfg.HTTPAddr, "HTTP bind address for health/readiness endpoints")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "Log level (debug, info, warn, error)")
 	fs.BoolVar(&cfg.ReadinessRequireSQL, "readiness-require-sql", cfg.ReadinessRequireSQL, "Mark readiness unhealthy when SQL is disconnected")
+	fs.BoolVar(&cfg.DryRun, "dry-run", cfg.DryRun, "Dry-run mode without mutating behavior")
+	fs.StringVar(&cfg.UpstreamService, "upstream-service", cfg.UpstreamService, "Consul service name for upstream db cluster")
 
 	fs.StringVar(&cfg.SQL.Driver, "sql-driver", cfg.SQL.Driver, "SQL driver name")
 	fs.StringVar(&cfg.SQL.DSN, "proxysql-admin-dsn", cfg.SQL.DSN, "ProxySQL admin DSN")
@@ -101,11 +263,11 @@ func Load(mode Mode, args []string) (Config, error) {
 	fs.IntVar(&cfg.SQL.MaxIdleConns, "sql-max-idle-conns", cfg.SQL.MaxIdleConns, "SQL max idle connections")
 	fs.DurationVar(&cfg.SQL.ConnMaxLifetime, "sql-conn-max-lifetime", cfg.SQL.ConnMaxLifetime, "SQL connection max lifetime")
 	fs.DurationVar(&cfg.SQL.OperationTimeout, "sql-operation-timeout", cfg.SQL.OperationTimeout, "SQL operation timeout")
-	fs.IntVar(&cfg.SQL.Retry.MaxRetries, "sql-max-retries", cfg.SQL.Retry.MaxRetries, "SQL retries per operation")
-	fs.DurationVar(&cfg.SQL.Retry.InitialBackoff, "sql-initial-backoff", cfg.SQL.Retry.InitialBackoff, "SQL initial retry backoff")
-	fs.DurationVar(&cfg.SQL.Retry.MaxBackoff, "sql-max-backoff", cfg.SQL.Retry.MaxBackoff, "SQL max retry backoff")
-	fs.DurationVar(&cfg.SQL.Retry.Jitter, "sql-jitter", cfg.SQL.Retry.Jitter, "SQL retry jitter")
-	fs.DurationVar(&cfg.SQL.Retry.PingInterval, "sql-ping-interval", cfg.SQL.Retry.PingInterval, "SQL background ping interval")
+	fs.IntVar(&cfg.Resilience.ProxySQL.MaxRetries, "sql-max-retries", cfg.Resilience.ProxySQL.MaxRetries, "SQL retries per operation")
+	fs.DurationVar(&cfg.Resilience.ProxySQL.InitialBackoff, "sql-initial-backoff", cfg.Resilience.ProxySQL.InitialBackoff, "SQL initial retry backoff")
+	fs.DurationVar(&cfg.Resilience.ProxySQL.MaxBackoff, "sql-max-backoff", cfg.Resilience.ProxySQL.MaxBackoff, "SQL max retry backoff")
+	fs.DurationVar(&cfg.Resilience.ProxySQL.Jitter, "sql-jitter", cfg.Resilience.ProxySQL.Jitter, "SQL retry jitter")
+	fs.DurationVar(&cfg.Resilience.ProxySQL.PingInterval, "sql-ping-interval", cfg.Resilience.ProxySQL.PingInterval, "SQL background ping interval")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -113,6 +275,8 @@ func Load(mode Mode, args []string) (Config, error) {
 
 	cfg.SQL.DSN = strings.TrimSpace(cfg.SQL.DSN)
 	cfg.SQL.Enabled = cfg.SQL.DSN != ""
+	cfg.ConfigPath = strings.TrimSpace(cfg.ConfigPath)
+	cfg.SQL.Retry = cfg.Resilience.ProxySQL
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -125,42 +289,48 @@ func (c Config) Validate() error {
 	if c.Mode != ModeAgent && c.Mode != ModeStats {
 		return fmt.Errorf("invalid mode %q", c.Mode)
 	}
+	if strings.TrimSpace(c.ClusterName) == "" {
+		return errors.New("cluster_name cannot be empty")
+	}
+	if strings.TrimSpace(c.UpstreamService) == "" {
+		return errors.New("upstream_service cannot be empty")
+	}
 	if strings.TrimSpace(c.HTTPAddr) == "" {
 		return errors.New("http-addr cannot be empty")
 	}
 	if strings.TrimSpace(c.LogLevel) == "" {
 		return errors.New("log-level cannot be empty")
 	}
-
-	if c.SQL.Enabled {
-		if strings.TrimSpace(c.SQL.Driver) == "" {
-			return errors.New("sql-driver cannot be empty when SQL is enabled")
-		}
-		if strings.TrimSpace(c.SQL.DSN) == "" {
-			return errors.New("proxysql-admin-dsn cannot be empty when SQL is enabled")
-		}
+	if strings.TrimSpace(c.QueryCachePrefix) == "" {
+		return errors.New("query_cache_prefix cannot be empty")
 	}
 
-	if c.SQL.MaxOpenConns < 0 || c.SQL.MaxIdleConns < 0 {
-		return errors.New("sql connection counts cannot be negative")
+	if err := validateSQL(c.SQL); err != nil {
+		return err
 	}
-	if c.SQL.OperationTimeout <= 0 {
-		return errors.New("sql-operation-timeout must be greater than zero")
+	if err := validateRetry(c.Resilience.ProxySQL); err != nil {
+		return fmt.Errorf("resilience.proxysql invalid: %w", err)
 	}
-	if c.SQL.ConnMaxLifetime < 0 {
-		return errors.New("sql-conn-max-lifetime cannot be negative")
+	if err := validateHostgroupProliferation(c.HostgroupProliferation); err != nil {
+		return err
 	}
-	if c.SQL.Retry.MaxRetries < 0 {
-		return errors.New("sql-max-retries cannot be negative")
+	if err := validateResourceGroups(c.ResourceGroups); err != nil {
+		return err
 	}
-	if c.SQL.Retry.InitialBackoff <= 0 || c.SQL.Retry.MaxBackoff <= 0 || c.SQL.Retry.PingInterval <= 0 {
-		return errors.New("sql retry and ping intervals must be greater than zero")
+	if err := validateLBConfig(c.LBInterfaces, c.LBHostgroupMapping); err != nil {
+		return err
 	}
-	if c.SQL.Retry.MaxBackoff < c.SQL.Retry.InitialBackoff {
-		return errors.New("sql-max-backoff must be greater than or equal to sql-initial-backoff")
+	if err := validateFrontendLimits(c.FrontendLimits); err != nil {
+		return err
 	}
-	if c.SQL.Retry.Jitter < 0 {
-		return errors.New("sql-jitter cannot be negative")
+	if err := validateUserSync(c.UserSync); err != nil {
+		return err
+	}
+	if err := validateSyncIntervals(c.SyncIntervals); err != nil {
+		return err
+	}
+	if err := validateHealthConfig(c.Health); err != nil {
+		return err
 	}
 
 	return nil
@@ -173,10 +343,25 @@ func (c Config) Redacted() map[string]any {
 	}
 
 	return map[string]any{
-		"mode":                  c.Mode,
-		"http_addr":             c.HTTPAddr,
-		"log_level":             c.LogLevel,
-		"readiness_require_sql": c.ReadinessRequireSQL,
+		"config_path":             c.ConfigPath,
+		"mode":                    c.Mode,
+		"cluster_name":            c.ClusterName,
+		"upstream_service":        c.UpstreamService,
+		"http_addr":               c.HTTPAddr,
+		"log_level":               c.LogLevel,
+		"readiness_require_sql":   c.ReadinessRequireSQL,
+		"query_cache_prefix":      c.QueryCachePrefix,
+		"promote_save_to_disk":    c.PromoteSaveToDisk,
+		"dry_run":                 c.DryRun,
+		"hostgroup_proliferation": c.HostgroupProliferation,
+		"resource_groups":         c.ResourceGroups,
+		"lb_interfaces":           c.LBInterfaces,
+		"lb_hostgroup_mapping":    c.LBHostgroupMapping,
+		"frontend_limits":         c.FrontendLimits,
+		"user_sync":               c.UserSync,
+		"sync_intervals":          c.SyncIntervals,
+		"health":                  c.Health,
+		"resilience":              c.Resilience,
 		"sql": map[string]any{
 			"enabled":           c.SQL.Enabled,
 			"driver":            c.SQL.Driver,
@@ -194,6 +379,255 @@ func (c Config) Redacted() map[string]any {
 			},
 		},
 	}
+}
+
+func findConfigPathArg(args []string) (string, error) {
+	var configPath string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--config":
+			if i+1 >= len(args) {
+				return "", errors.New("--config requires a path")
+			}
+			configPath = strings.TrimSpace(args[i+1])
+			i++
+		case strings.HasPrefix(arg, "--config="):
+			configPath = strings.TrimSpace(strings.TrimPrefix(arg, "--config="))
+		}
+	}
+	return configPath, nil
+}
+
+func applyConfigFile(cfg *Config, path string) error {
+	bytesRaw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read config file %q: %w", path, err)
+	}
+
+	decoder := yaml.NewDecoder(bytes.NewReader(bytesRaw))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(cfg); err != nil {
+		return fmt.Errorf("decode config file %q: %w", path, err)
+	}
+
+	return nil
+}
+
+func validateSQL(cfg SQLConfig) error {
+	if cfg.Enabled {
+		if strings.TrimSpace(cfg.Driver) == "" {
+			return errors.New("sql-driver cannot be empty when SQL is enabled")
+		}
+		if strings.TrimSpace(cfg.DSN) == "" {
+			return errors.New("proxysql-admin-dsn cannot be empty when SQL is enabled")
+		}
+	}
+
+	if cfg.MaxOpenConns < 0 || cfg.MaxIdleConns < 0 {
+		return errors.New("sql connection counts cannot be negative")
+	}
+	if cfg.OperationTimeout <= 0 {
+		return errors.New("sql-operation-timeout must be greater than zero")
+	}
+	if cfg.ConnMaxLifetime < 0 {
+		return errors.New("sql-conn-max-lifetime cannot be negative")
+	}
+	if err := validateRetry(cfg.Retry); err != nil {
+		return fmt.Errorf("sql.retry invalid: %w", err)
+	}
+	return nil
+}
+
+func validateRetry(cfg SQLRetryConfig) error {
+	if cfg.MaxRetries < 0 {
+		return errors.New("max_retries cannot be negative")
+	}
+	if cfg.InitialBackoff <= 0 || cfg.MaxBackoff <= 0 || cfg.PingInterval <= 0 {
+		return errors.New("retry durations must be greater than zero")
+	}
+	if cfg.MaxBackoff < cfg.InitialBackoff {
+		return errors.New("max_backoff must be greater than or equal to initial_backoff")
+	}
+	if cfg.Jitter < 0 {
+		return errors.New("jitter cannot be negative")
+	}
+	return nil
+}
+
+func validateHostgroupProliferation(cfg HostgroupProliferationConfig) error {
+	if cfg.PairIncrement <= 0 || cfg.PairIncrement%2 != 0 {
+		return errors.New("hostgroup_proliferation.pair_increment must be a positive even number")
+	}
+	if err := validateWriterReaderPair("hostgroup_proliferation.base_pair_start", cfg.BasePairStart.Writer, cfg.BasePairStart.Reader); err != nil {
+		return err
+	}
+	if len(cfg.Pools) == 0 {
+		return errors.New("hostgroup_proliferation.pools must contain at least one pool")
+	}
+
+	names := make(map[string]struct{}, len(cfg.Pools))
+	hostgroups := make(map[int]struct{}, len(cfg.Pools)*2)
+	for i, pool := range cfg.Pools {
+		prefix := fmt.Sprintf("hostgroup_proliferation.pools[%d]", i)
+		if strings.TrimSpace(pool.Name) == "" {
+			return fmt.Errorf("%s.name cannot be empty", prefix)
+		}
+		if _, ok := names[pool.Name]; ok {
+			return fmt.Errorf("duplicate hostgroup pool name %q", pool.Name)
+		}
+		names[pool.Name] = struct{}{}
+
+		if err := validateWriterReaderPair(prefix, pool.WriterHostgroup, pool.ReaderHostgroup); err != nil {
+			return err
+		}
+		if pool.MaxConnections <= 0 {
+			return fmt.Errorf("%s.max_connections must be greater than zero", prefix)
+		}
+		if _, ok := hostgroups[pool.WriterHostgroup]; ok {
+			return fmt.Errorf("hostgroup id %d is reused across pools", pool.WriterHostgroup)
+		}
+		hostgroups[pool.WriterHostgroup] = struct{}{}
+		if _, ok := hostgroups[pool.ReaderHostgroup]; ok {
+			return fmt.Errorf("hostgroup id %d is reused across pools", pool.ReaderHostgroup)
+		}
+		hostgroups[pool.ReaderHostgroup] = struct{}{}
+
+		for j, pattern := range pool.UsernamePatterns {
+			if strings.TrimSpace(pattern) == "" {
+				return fmt.Errorf("%s.username_patterns[%d] cannot be empty", prefix, j)
+			}
+			if _, err := regexp.Compile(pattern); err != nil {
+				return fmt.Errorf("%s.username_patterns[%d] is invalid: %w", prefix, j, err)
+			}
+		}
+	}
+
+	if cfg.ServicesPool != "" {
+		if _, ok := names[cfg.ServicesPool]; !ok {
+			return fmt.Errorf("hostgroup_proliferation.services_pool %q does not exist in pools", cfg.ServicesPool)
+		}
+	}
+
+	return nil
+}
+
+func validateResourceGroups(groups []ResourceGroupConfig) error {
+	names := make(map[string]struct{}, len(groups))
+	for i, group := range groups {
+		prefix := fmt.Sprintf("resource_groups[%d]", i)
+		if strings.TrimSpace(group.Name) == "" {
+			return fmt.Errorf("%s.name cannot be empty", prefix)
+		}
+		if _, ok := names[group.Name]; ok {
+			return fmt.Errorf("duplicate resource group name %q", group.Name)
+		}
+		names[group.Name] = struct{}{}
+		if err := validateWriterReaderPair(prefix, group.WriterHostgroup, group.ReaderHostgroup); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateWriterReaderPair(prefix string, writer, reader int) error {
+	if writer <= 0 || reader <= 0 {
+		return fmt.Errorf("%s writer/reader hostgroups must be greater than zero", prefix)
+	}
+	if writer%2 == 0 {
+		return fmt.Errorf("%s writer hostgroup must be odd", prefix)
+	}
+	if reader%2 != 0 {
+		return fmt.Errorf("%s reader hostgroup must be even", prefix)
+	}
+	if reader != writer+1 {
+		return fmt.Errorf("%s reader hostgroup must be writer+1", prefix)
+	}
+	return nil
+}
+
+func validateLBConfig(interfaces LBInterfacesConfig, mapping LBHostgroupMappingConfig) error {
+	if strings.TrimSpace(interfaces.ReadWrite) == "" {
+		return errors.New("lb_interfaces.read_write cannot be empty")
+	}
+	if strings.TrimSpace(interfaces.ReadOnly) == "" {
+		return errors.New("lb_interfaces.read_only cannot be empty")
+	}
+	if strings.TrimSpace(interfaces.ReadWrite) == strings.TrimSpace(interfaces.ReadOnly) {
+		return errors.New("lb_interfaces read_write and read_only must differ")
+	}
+	if err := validateWriterReaderPair("lb_hostgroup_mapping", mapping.ReadWrite, mapping.ReadOnly); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateFrontendLimits(cfg FrontendLimitsConfig) error {
+	if cfg.DefaultMaxConnections <= 0 {
+		return errors.New("frontend_limits.default_max_connections must be greater than zero")
+	}
+	for i, rule := range cfg.RegexRules {
+		prefix := fmt.Sprintf("frontend_limits.regex_rules[%d]", i)
+		if strings.TrimSpace(rule.Pattern) == "" {
+			return fmt.Errorf("%s.pattern cannot be empty", prefix)
+		}
+		if _, err := regexp.Compile(rule.Pattern); err != nil {
+			return fmt.Errorf("%s.pattern is invalid: %w", prefix, err)
+		}
+		if rule.MaxConnections <= 0 {
+			return fmt.Errorf("%s.max_connections must be greater than zero", prefix)
+		}
+		if rule.DefaultHostgroup <= 0 {
+			return fmt.Errorf("%s.default_hostgroup must be greater than zero", prefix)
+		}
+	}
+	return nil
+}
+
+func validateUserSync(cfg UserSyncConfig) error {
+	if cfg.RetentionTTL < 0 {
+		return errors.New("user_sync.retention_ttl cannot be negative")
+	}
+	if strings.TrimSpace(cfg.StateDBPath) == "" {
+		return errors.New("user_sync.state_db_path cannot be empty")
+	}
+	return nil
+}
+
+func validateSyncIntervals(cfg SyncIntervalsConfig) error {
+	if cfg.ServiceWatchFallback <= 0 {
+		return errors.New("sync_intervals.service_watch_fallback must be greater than zero")
+	}
+	if cfg.UserSync <= 0 {
+		return errors.New("sync_intervals.user_sync must be greater than zero")
+	}
+	if cfg.FullReconcile <= 0 {
+		return errors.New("sync_intervals.full_reconcile must be greater than zero")
+	}
+	return nil
+}
+
+func validateHealthConfig(cfg HealthConfig) error {
+	if cfg.ConfigStalenessThreshold <= 0 {
+		return errors.New("health.config_staleness_threshold must be greater than zero")
+	}
+	for i, probe := range cfg.QueryProbes {
+		prefix := fmt.Sprintf("health.query_probes[%d]", i)
+		if strings.TrimSpace(probe.Name) == "" {
+			return fmt.Errorf("%s.name cannot be empty", prefix)
+		}
+		target := strings.TrimSpace(strings.ToLower(probe.Target))
+		if target != "read_write" && target != "read_only" {
+			return fmt.Errorf("%s.target must be read_write or read_only", prefix)
+		}
+		if strings.TrimSpace(probe.Query) == "" {
+			return fmt.Errorf("%s.query cannot be empty", prefix)
+		}
+		if probe.Timeout <= 0 {
+			return fmt.Errorf("%s.timeout must be greater than zero", prefix)
+		}
+	}
+	return nil
 }
 
 func redactDSN(raw string) string {

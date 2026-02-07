@@ -1,0 +1,153 @@
+cluster_name: db-store-1
+upstream_service: db-store-1
+http_addr: ":8080"
+log_level: info
+readiness_require_sql: true
+
+sql:
+  driver: mysql
+  dsn: "agent:agent@tcp(127.0.0.1:6032)/main"
+  max_open_conns: 8
+  max_idle_conns: 8
+  conn_max_lifetime: 10m
+  operation_timeout: 3s
+  retry:
+    max_retries: 5
+    initial_backoff: 1s
+    max_backoff: 20s
+    jitter: 300ms
+    ping_interval: 10s
+
+resilience:
+  proxysql:
+    max_retries: 5
+    initial_backoff: 1s
+    max_backoff: 20s
+    jitter: 300ms
+    ping_interval: 10s
+
+hostgroup_proliferation:
+  base_pair_start:
+    writer: 1
+    reader: 2
+  pair_increment: 2
+  services_pool: services
+  pools:
+    - name: services
+      writer_hostgroup: 1
+      reader_hostgroup: 2
+      max_connections: 300
+      service_classes: ["services"]
+    - name: storeuser
+      writer_hostgroup: 3
+      reader_hostgroup: 4
+      max_connections: 300
+      usernames: ["storeuser"]
+    - name: storeuser_rg1
+      writer_hostgroup: 5
+      reader_hostgroup: 6
+      max_connections: 300
+      usernames: ["storeuser_rg1"]
+      init_connect: "SET RESOURCE GROUP rg1;"
+    - name: storeuser_rg2
+      writer_hostgroup: 7
+      reader_hostgroup: 8
+      max_connections: 300
+      usernames: ["storeuser_rg2"]
+      init_connect: "SET RESOURCE GROUP rg2;"
+    - name: storeuser_rg3
+      writer_hostgroup: 9
+      reader_hostgroup: 10
+      max_connections: 300
+      usernames: ["storeuser_rg3"]
+      init_connect: "SET RESOURCE GROUP rg3;"
+    - name: storeuser_restricted
+      writer_hostgroup: 11
+      reader_hostgroup: 12
+      max_connections: 300
+      usernames: ["storeuser_restricted"]
+      init_connect: "SET RESOURCE GROUP restricted;"
+    - name: storeuser_penalty
+      writer_hostgroup: 13
+      reader_hostgroup: 14
+      max_connections: 80
+      usernames: ["storeuser_penalty"]
+      init_connect: "SET RESOURCE GROUP penalty;"
+    - name: storeuser_isolated
+      writer_hostgroup: 15
+      reader_hostgroup: 16
+      max_connections: 100
+      usernames: ["storeuser_isolated"]
+      init_connect: "SET RESOURCE GROUP isolated;"
+
+resource_groups:
+  - name: storeuser_rg1
+    writer_hostgroup: 5
+    reader_hostgroup: 6
+    init_connect: "SET RESOURCE GROUP rg1;"
+  - name: storeuser_rg2
+    writer_hostgroup: 7
+    reader_hostgroup: 8
+    init_connect: "SET RESOURCE GROUP rg2;"
+  - name: storeuser_rg3
+    writer_hostgroup: 9
+    reader_hostgroup: 10
+    init_connect: "SET RESOURCE GROUP rg3;"
+  - name: storeuser_restricted
+    writer_hostgroup: 11
+    reader_hostgroup: 12
+    init_connect: "SET RESOURCE GROUP restricted;"
+  - name: storeuser_penalty
+    writer_hostgroup: 13
+    reader_hostgroup: 14
+    init_connect: "SET RESOURCE GROUP penalty;"
+  - name: storeuser_isolated
+    writer_hostgroup: 15
+    reader_hostgroup: 16
+    init_connect: "SET RESOURCE GROUP isolated;"
+
+lb_interfaces:
+  read_write: "10.128.1.25"
+  read_only: "10.128.1.129"
+
+lb_hostgroup_mapping:
+  read_write: 1
+  read_only: 2
+
+frontend_limits:
+  default_max_connections: 300
+  regex_rules:
+    - name: default-storeuser-policy
+      pattern: "^storeuser(_.*)?$"
+      max_connections: 5000
+      default_hostgroup: 3
+    - name: services-policy
+      pattern: "^(bcserver|ai_brand_insights|promotions_service)$"
+      max_connections: 300
+      default_hostgroup: 1
+
+user_sync:
+  retention_ttl: 24h
+  state_db_path: "/var/lib/proxysql-agent/users-state.db"
+  writer_priority: true
+
+sync_intervals:
+  service_watch_fallback: 30s
+  user_sync: 60s
+  full_reconcile: 5m
+
+query_cache_prefix: "proxysql/query-rules/by-db-cluster"
+promote_save_to_disk: false
+dry_run: false
+
+health:
+  config_staleness_threshold: 2m
+  query_probes:
+    - name: rw-probe
+      target: read_write
+      query: "SELECT 1"
+      timeout: 2s
+    - name: ro-probe
+      target: read_only
+      query: "SELECT @@read_only"
+      timeout: 2s

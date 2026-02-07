@@ -1,0 +1,145 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDefaultConfigValid(t *testing.T) {
+	t.Parallel()
+
+	cfg := Default(ModeAgent)
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("default config should validate: %v", err)
+	}
+}
+
+func TestLoadConfigFileAndCLIOverride(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.yaml")
+	content := `
+cluster_name: db-store-9
+upstream_service: db-store-9
+http_addr: ":19090"
+log_level: debug
+sql:
+  dsn: "agent:agent@tcp(127.0.0.1:6032)/main"
+hostgroup_proliferation:
+  base_pair_start:
+    writer: 1
+    reader: 2
+  pair_increment: 2
+  services_pool: services
+  pools:
+    - name: services
+      writer_hostgroup: 1
+      reader_hostgroup: 2
+      max_connections: 123
+lb_interfaces:
+  read_write: "10.0.0.10"
+  read_only: "10.0.0.11"
+lb_hostgroup_mapping:
+  read_write: 1
+  read_only: 2
+frontend_limits:
+  default_max_connections: 100
+  regex_rules:
+    - name: users
+      pattern: "^storeuser.*$"
+      max_connections: 200
+      default_hostgroup: 3
+user_sync:
+  retention_ttl: 2h
+  state_db_path: "/tmp/users.db"
+  writer_priority: true
+sync_intervals:
+  service_watch_fallback: 10s
+  user_sync: 20s
+  full_reconcile: 30s
+query_cache_prefix: "proxysql/query-rules/by-db-cluster"
+health:
+  config_staleness_threshold: 1m
+  query_probes:
+    - name: p1
+      target: read_only
+      query: "SELECT 1"
+      timeout: 2s
+resilience:
+  proxysql:
+    max_retries: 7
+    initial_backoff: 1s
+    max_backoff: 30s
+    jitter: 100ms
+    ping_interval: 5s
+`
+	if err := osWriteFile(path, []byte(strings.TrimSpace(content))); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	cfg, err := Load(ModeAgent, []string{"--config", path, "--http-addr", ":20000"})
+	if err != nil {
+		t.Fatalf("load should succeed: %v", err)
+	}
+
+	if got, want := cfg.HTTPAddr, ":20000"; got != want {
+		t.Fatalf("http-addr override mismatch: got %q want %q", got, want)
+	}
+	if got, want := cfg.ClusterName, "db-store-9"; got != want {
+		t.Fatalf("cluster_name mismatch: got %q want %q", got, want)
+	}
+	if got, want := cfg.LBInterfaces.ReadOnly, "10.0.0.11"; got != want {
+		t.Fatalf("lb read_only mismatch: got %q want %q", got, want)
+	}
+	if got, want := cfg.Resilience.ProxySQL.MaxRetries, 7; got != want {
+		t.Fatalf("resilience retries mismatch: got %d want %d", got, want)
+	}
+	if got, want := cfg.SQL.Retry.MaxRetries, 7; got != want {
+		t.Fatalf("sql retry mirror mismatch: got %d want %d", got, want)
+	}
+}
+
+func TestValidateRejectsInvalidHostgroupPair(t *testing.T) {
+	t.Parallel()
+
+	cfg := Default(ModeAgent)
+	cfg.HostgroupProliferation.Pools[0].WriterHostgroup = 2
+	cfg.HostgroupProliferation.Pools[0].ReaderHostgroup = 3
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	if !strings.Contains(err.Error(), "writer hostgroup must be odd") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestValidateRejectsInvalidRegex(t *testing.T) {
+	t.Parallel()
+
+	cfg := Default(ModeAgent)
+	cfg.FrontendLimits.RegexRules = []FrontendRegexRuleConfig{
+		{
+			Name:             "broken",
+			Pattern:          "[",
+			MaxConnections:   10,
+			DefaultHostgroup: 1,
+		},
+	}
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	if !strings.Contains(err.Error(), "frontend_limits.regex_rules") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func osWriteFile(path string, content []byte) error {
+	return os.WriteFile(path, content, 0o644)
+}
