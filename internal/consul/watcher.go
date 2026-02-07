@@ -261,6 +261,11 @@ func serviceNodeFromEntry(entry *consulapi.ServiceEntry) (ServiceNode, error) {
 	if err != nil {
 		return ServiceNode{}, fmt.Errorf("service %q/%q metadata invalid: %w", entry.Service.Service, entry.Service.ID, err)
 	}
+	maintenance, failing := classifyServiceEntryChecks(entry.Checks)
+	meta.MaintenanceMode = meta.MaintenanceMode || maintenance
+	if failing && !meta.MaintenanceMode {
+		return ServiceNode{}, fmt.Errorf("service %q/%q has non-passing health checks", entry.Service.Service, entry.Service.ID)
+	}
 
 	return ServiceNode{
 		ServiceID:   entry.Service.ID,
@@ -271,6 +276,27 @@ func serviceNodeFromEntry(entry *consulapi.ServiceEntry) (ServiceNode, error) {
 		Tags:        append([]string(nil), entry.Service.Tags...),
 		Metadata:    meta,
 	}, nil
+}
+
+func classifyServiceEntryChecks(checks consulapi.HealthChecks) (maintenance bool, failing bool) {
+	for _, check := range checks {
+		if check == nil {
+			continue
+		}
+
+		checkID := strings.ToLower(strings.TrimSpace(check.CheckID))
+		checkName := strings.ToLower(strings.TrimSpace(check.Name))
+		if strings.Contains(checkID, "maintenance") || strings.Contains(checkName, "maintenance") {
+			maintenance = true
+			continue
+		}
+
+		status := strings.ToLower(strings.TrimSpace(check.Status))
+		if status != "" && status != consulapi.HealthPassing {
+			failing = true
+		}
+	}
+	return maintenance, failing
 }
 
 func convertKVPairs(pairs consulapi.KVPairs) []KVPair {

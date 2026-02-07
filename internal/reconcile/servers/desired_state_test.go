@@ -72,7 +72,7 @@ func TestBuildDesiredState(t *testing.T) {
 		t.Fatalf("build desired state: %v", err)
 	}
 
-	if got, want := len(desired.Servers), 4; got != want {
+	if got, want := len(desired.Servers), 6; got != want {
 		t.Fatalf("server count mismatch: got %d want %d", got, want)
 	}
 	if got, want := len(desired.ReplicationHostgroups), 2; got != want {
@@ -96,9 +96,19 @@ func TestBuildDesiredState(t *testing.T) {
 	if !foundRG1Reader {
 		t.Fatal("expected reader hostgroup attribute with init_connect for rg1 pool")
 	}
+
+	maintenanceRows := 0
+	for _, row := range desired.Servers {
+		if row.Hostname == "10.0.0.3" && row.Status == "OFFLINE_SOFT" {
+			maintenanceRows++
+		}
+	}
+	if maintenanceRows != 2 {
+		t.Fatalf("expected maintenance node to be OFFLINE_SOFT in each pool, got %d rows", maintenanceRows)
+	}
 }
 
-func TestBuildDesiredStateRejectsNoActiveNodes(t *testing.T) {
+func TestBuildDesiredStateAllowsNoActiveNodes(t *testing.T) {
 	t.Parallel()
 
 	proliferation := config.HostgroupProliferationConfig{
@@ -112,17 +122,19 @@ func TestBuildDesiredStateRejectsNoActiveNodes(t *testing.T) {
 			Address:  "10.0.0.1",
 			Port:     3306,
 			Metadata: consulwatch.DBServiceMetadata{
-				Cluster:         "db-store-1",
-				MaintenanceMode: true,
+				Cluster: "db-store-2",
 			},
 		},
 	}
 
-	_, err := BuildDesiredState("db-store-1", nodes, proliferation)
-	if err == nil {
-		t.Fatal("expected error")
-	}
-	if !strings.Contains(err.Error(), "no active backend nodes") {
+	desired, err := BuildDesiredState("db-store-1", nodes, proliferation)
+	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if got, want := len(desired.Servers), 0; got != want {
+		t.Fatalf("expected zero desired servers, got %d", got)
+	}
+	if got, want := len(desired.ReplicationHostgroups), 1; got != want {
+		t.Fatalf("expected one replication hostgroup, got %d", got)
 	}
 }

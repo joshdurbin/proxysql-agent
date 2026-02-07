@@ -27,9 +27,6 @@ func BuildDesiredState(clusterName string, nodes []consulwatch.ServiceNode, prol
 	}
 
 	activeNodes := filterActiveNodes(clusterName, nodes)
-	if len(activeNodes) == 0 {
-		return DesiredState{}, errors.New("no active backend nodes discovered for cluster")
-	}
 
 	checkType := inferCheckType(activeNodes)
 	desired := DesiredState{
@@ -77,6 +74,9 @@ func BuildDesiredState(clusterName string, nodes []consulwatch.ServiceNode, prol
 			if status == "" {
 				status = "ONLINE"
 			}
+			if node.Metadata.MaintenanceMode {
+				status = "OFFLINE_SOFT"
+			}
 
 			server := proxysqlsqlc.UpsertMainMySQLServerParams{
 				HostgroupID:       int32(pool.ReaderHostgroup),
@@ -117,9 +117,6 @@ func filterActiveNodes(clusterName string, nodes []consulwatch.ServiceNode) []co
 			continue
 		}
 		if strings.TrimSpace(node.Metadata.Cluster) != "" && strings.TrimSpace(node.Metadata.Cluster) != clusterName {
-			continue
-		}
-		if node.Metadata.MaintenanceMode {
 			continue
 		}
 		out = append(out, node)

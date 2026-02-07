@@ -113,6 +113,10 @@ type UserSyncConfig struct {
 	WriterPriority bool          `yaml:"writer_priority"`
 }
 
+type ServerSyncConfig struct {
+	DisappearanceTTL time.Duration `yaml:"disappearance_ttl"`
+}
+
 type SyncIntervalsConfig struct {
 	ServiceWatchFallback time.Duration `yaml:"service_watch_fallback"`
 	UserSync             time.Duration `yaml:"user_sync"`
@@ -181,6 +185,7 @@ type Config struct {
 	LBHostgroupMapping     LBHostgroupMappingConfig     `yaml:"lb_hostgroup_mapping"`
 	FrontendLimits         FrontendLimitsConfig         `yaml:"frontend_limits"`
 	UserSync               UserSyncConfig               `yaml:"user_sync"`
+	ServerSync             ServerSyncConfig             `yaml:"server_sync"`
 	SyncIntervals          SyncIntervalsConfig          `yaml:"sync_intervals"`
 	QueryCachePrefix       string                       `yaml:"query_cache_prefix"`
 	PromoteSaveToDisk      bool                         `yaml:"promote_save_to_disk"` // Deprecated: use promote.save_to_disk
@@ -257,6 +262,9 @@ func Default(mode Mode) Config {
 			RetentionTTL:   envDurationOrDefault("PROXYSQL_AGENT_USER_RETENTION_TTL", time.Hour),
 			StateDBPath:    envOrDefault("PROXYSQL_AGENT_USER_STATE_DB_PATH", "/var/lib/proxysql-agent/users-state.db"),
 			WriterPriority: envBoolOrDefault("PROXYSQL_AGENT_USER_WRITER_PRIORITY", true),
+		},
+		ServerSync: ServerSyncConfig{
+			DisappearanceTTL: envDurationOrDefault("PROXYSQL_AGENT_SERVER_DISAPPEARANCE_TTL", 5*time.Minute),
 		},
 		SyncIntervals: SyncIntervalsConfig{
 			ServiceWatchFallback: envDurationOrDefault("PROXYSQL_AGENT_SYNC_SERVICE_WATCH_FALLBACK", 30*time.Second),
@@ -449,6 +457,9 @@ func (c Config) Validate() error {
 	if err := validateUserSync(c.UserSync); err != nil {
 		return err
 	}
+	if err := validateServerSync(c.ServerSync); err != nil {
+		return err
+	}
 	if err := validateSyncIntervals(c.SyncIntervals); err != nil {
 		return err
 	}
@@ -498,6 +509,7 @@ func (c Config) Redacted() map[string]any {
 		"lb_hostgroup_mapping":    c.LBHostgroupMapping,
 		"frontend_limits":         c.FrontendLimits,
 		"user_sync":               c.UserSync,
+		"server_sync":             c.ServerSync,
 		"sync_intervals":          c.SyncIntervals,
 		"health":                  c.Health,
 		"resilience":              c.Resilience,
@@ -729,6 +741,13 @@ func validateUserSync(cfg UserSyncConfig) error {
 	}
 	if strings.TrimSpace(cfg.StateDBPath) == "" {
 		return errors.New("user_sync.state_db_path cannot be empty")
+	}
+	return nil
+}
+
+func validateServerSync(cfg ServerSyncConfig) error {
+	if cfg.DisappearanceTTL < 0 {
+		return errors.New("server_sync.disappearance_ttl cannot be negative")
 	}
 	return nil
 }

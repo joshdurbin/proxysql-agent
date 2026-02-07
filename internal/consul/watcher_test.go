@@ -261,6 +261,84 @@ func TestWatchServiceRetriesAfterError(t *testing.T) {
 	}
 }
 
+func TestWatchServiceIncludesMaintenanceNodes(t *testing.T) {
+	t.Parallel()
+
+	entry := validServiceEntry("n1", "10.0.0.1")
+	entry.Checks = consulapi.HealthChecks{
+		&consulapi.HealthCheck{
+			CheckID: "_node_maintenance",
+			Name:    "Node Maintenance Mode",
+			Status:  consulapi.HealthCritical,
+		},
+	}
+
+	backend := &fakeBackend{
+		serviceResponses: []fakeServiceResponse{
+			{
+				entries: []*consulapi.ServiceEntry{entry},
+				meta:    &consulapi.QueryMeta{LastIndex: 1},
+			},
+		},
+	}
+	watcher := NewWatcher(backend, time.Millisecond, time.Millisecond, zerolog.Nop())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	changes := make(chan ServiceChange, 2)
+	go watcher.WatchService(ctx, "db-store-1", WatchConfig{}, changes)
+
+	change := readServiceChange(t, changes)
+	cancel()
+
+	if len(change.Nodes) != 1 {
+		t.Fatalf("expected one node, got %d", len(change.Nodes))
+	}
+	if !change.Nodes[0].Metadata.MaintenanceMode {
+		t.Fatal("expected node to be marked maintenance mode")
+	}
+}
+
+func TestWatchServiceSkipsFailingNonMaintenanceNodes(t *testing.T) {
+	t.Parallel()
+
+	entry := validServiceEntry("n1", "10.0.0.1")
+	entry.Checks = consulapi.HealthChecks{
+		&consulapi.HealthCheck{
+			CheckID: "service:db-store-1",
+			Name:    "Service Alive",
+			Status:  consulapi.HealthCritical,
+		},
+	}
+
+	backend := &fakeBackend{
+		serviceResponses: []fakeServiceResponse{
+			{
+				entries: []*consulapi.ServiceEntry{entry},
+				meta:    &consulapi.QueryMeta{LastIndex: 1},
+			},
+		},
+	}
+	watcher := NewWatcher(backend, time.Millisecond, time.Millisecond, zerolog.Nop())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	changes := make(chan ServiceChange, 2)
+	go watcher.WatchService(ctx, "db-store-1", WatchConfig{}, changes)
+
+	change := readServiceChange(t, changes)
+	cancel()
+
+	if len(change.Nodes) != 0 {
+		t.Fatalf("expected no nodes, got %d", len(change.Nodes))
+	}
+	if len(change.MetadataIssues) != 1 {
+		t.Fatalf("expected one metadata issue, got %d", len(change.MetadataIssues))
+	}
+}
+
 func readServiceChange(t *testing.T, ch <-chan ServiceChange) ServiceChange {
 	t.Helper()
 	select {

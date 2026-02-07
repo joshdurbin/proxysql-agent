@@ -33,7 +33,7 @@ type clientAdapter struct {
 }
 
 func (c *clientAdapter) HealthService(service string, query *consulapi.QueryOptions) ([]*consulapi.ServiceEntry, *consulapi.QueryMeta, error) {
-	return c.client.Health().Service(service, "", true, query)
+	return c.client.Health().Service(service, "", false, query)
 }
 
 func (c *clientAdapter) KVList(prefix string, query *consulapi.QueryOptions) (consulapi.KVPairs, *consulapi.QueryMeta, error) {

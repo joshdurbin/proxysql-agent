@@ -142,6 +142,9 @@ user_sync:
   state_db_path: "/var/lib/proxysql-agent/users-state.db"
   writer_priority: true
 
+server_sync:
+  disappearance_ttl: 10m
+
 sync_intervals:
   service_watch_fallback: 30s
   user_sync: 60s

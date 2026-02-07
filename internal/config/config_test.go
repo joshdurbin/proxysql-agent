@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
 )
@@ -66,6 +67,8 @@ user_sync:
   retention_ttl: 2h
   state_db_path: "/tmp/users.db"
   writer_priority: true
+server_sync:
+  disappearance_ttl: 10m
 sync_intervals:
   service_watch_fallback: 10s
   user_sync: 20s
@@ -122,6 +125,9 @@ resilience:
 	}
 	if got, want := cfg.MySQLSource.DSNTemplate, "agent:agent@tcp(%s:%d)/mysql"; got != want {
 		t.Fatalf("mysql_source.dsn_template mismatch: got %q want %q", got, want)
+	}
+	if got, want := cfg.ServerSync.DisappearanceTTL.String(), "10m0s"; got != want {
+		t.Fatalf("server_sync.disappearance_ttl mismatch: got %q want %q", got, want)
 	}
 }
 
@@ -206,6 +212,21 @@ func TestValidateRejectsMySQLSourceTemplateWithoutHostPortPlaceholders(t *testin
 		t.Fatal("expected validation error")
 	}
 	if !strings.Contains(err.Error(), "mysql_source.dsn_template") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestValidateRejectsNegativeServerDisappearanceTTL(t *testing.T) {
+	t.Parallel()
+
+	cfg := Default(ModeAgent)
+	cfg.ServerSync.DisappearanceTTL = -1 * time.Second
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	if !strings.Contains(err.Error(), "server_sync.disappearance_ttl") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

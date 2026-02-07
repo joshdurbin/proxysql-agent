@@ -1,0 +1,159 @@
+# proxysql-agent
+
+`proxysql-agent` is a Go service that continuously reconciles ProxySQL configuration from live control-plane inputs.
+
+It replaces template-rendered static config workflows with active reconciliation loops driven by:
+
+- Consul service catalog events (backend topology and capacity)
+- Consul KV events (query rule policies)
+- MySQL user source-of-truth reads (`mysql.user`)
+
+## Run Modes
+
+- `agent`: full reconciliation engine (watchers, reconcilers, health, metrics)
+- `stats`: health/metrics-oriented runtime mode without mutation loops
+
+Additional utility commands:
+
+- `validate-config`
+- `dry-run`
+- `sample-config` (writes a sample YAML config to disk)
+
+## Architecture
+
+```mermaid
+flowchart LR
+  CLI["CLI (cobra/viper)"] --> MODES["Run Modes"]
+  MODES --> AGENT["agent mode"]
+  MODES --> STATS["stats mode"]
+
+  AGENT --> CFG["internal/config"]
+  AGENT --> WATCH["internal/consul watcher"]
+  AGENT --> HEALTH["HTTP server (/healthz, /readyz, /status, /metrics)"]
+  AGENT --> METRICS["internal/metrics"]
+
+  WATCH -->|"service events"| SRVREC["server reconciler"]
+  WATCH -->|"service events"| USERREC["user reconciler"]
+  WATCH -->|"kv events"| QREC["query-rule reconciler"]
+
+  TOPO["mysql topology probe (@@super_read_only)"] --> SRVREC
+  TOPO --> USERREC
+
+  SRVREC --> PLAN["reconcile plan builders"]
+  USERREC --> PLAN
+  QREC --> PLAN
+
+  PLAN --> PROMO["promotion manager"]
+  PROMO --> SQLC["sqlc repositories"]
+  PROMO --> RAWCMD["LOAD/SAVE ... TO RUNTIME/DISK"]
+
+  SQLC --> PROXY["ProxySQL admin DB"]
+  RAWCMD --> PROXY
+
+  USERREC --> USTATE["SQLite user retention state"]
+  SRVREC --> SSTATE["in-memory server disappearance TTL state"]
+
+  WATCH --> MAINT["maintenance + health-check classification"]
+  MAINT --> SRVREC
+
+  STATS --> HEALTH
+  STATS --> METRICS
+```
+
+## Reconciliation Behavior
+
+### Servers and Hostgroups
+
+- Builds desired `mysql_servers`, `mysql_replication_hostgroups`, and `mysql_hostgroup_attributes` from Consul service data plus static hostgroup policy.
+- If a server disappears from Consul, it is kept as `OFFLINE_SOFT` for `server_sync.disappearance_ttl` before deletion.
+- If a node/service is in Consul maintenance, target server rows are set to `OFFLINE_SOFT`.
+
+### Users
+
+- Reads users from MySQL 8.0 system tables (`mysql.user`).
+- Applies static hostgroup/max-connections mapping policy.
+- Uses SQLite retention state to defer deletes based on `user_sync.retention_ttl`.
+
+### Query Rules
+
+- Parses KV policy payloads under `query_cache_prefix`.
+- Generates deterministic managed `rule_id` values.
+- Reconciles only agent-managed query rules (using managed comment prefix).
+
+## Health and Metrics
+
+Health endpoints:
+
+- `GET /healthz`
+- `GET /readyz`
+- `GET /status`
+
+Metrics endpoint:
+
+- `GET /metrics` (Prometheus format)
+
+Health includes:
+
+- SQL connectivity state
+- config freshness vs `health.config_staleness_threshold`
+- query probe results
+
+## Config Highlights
+
+See sample config at:
+
+- `configs/example-agent.yaml`
+
+Key sections:
+
+- `consul`
+- `mysql_source`
+- `hostgroup_proliferation`
+- `user_sync`
+- `server_sync`
+- `promote`
+- `health`
+
+## Quick Start
+
+Build:
+
+```bash
+go build -o /tmp/proxysql-agent ./cmd/proxysql-agent
+```
+
+Validate config:
+
+```bash
+/tmp/proxysql-agent validate-config --mode agent --config configs/example-agent.yaml
+```
+
+Generate a sample config file:
+
+```bash
+/tmp/proxysql-agent sample-config --mode agent --output /tmp/proxysql-agent.sample.yaml --overwrite
+```
+
+Run agent:
+
+```bash
+/tmp/proxysql-agent agent --config configs/example-agent.yaml
+```
+
+## Integration Scaffold
+
+Integration assets are provided under:
+
+- `test/integration/`
+- `scripts/integration/run-scenarios.sh`
+
+Start stack:
+
+```bash
+docker compose -f test/integration/docker-compose.yml up -d
+```
+
+## Operational Docs
+
+- `docs/operations/proxysql-agent-migration-runbook.md`
+- `docs/operations/proxysql-agent-canary-checklist.md`

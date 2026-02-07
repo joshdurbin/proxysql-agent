@@ -58,6 +58,7 @@ func newRootCommand(ctx context.Context) *cobra.Command {
 	root.AddCommand(newModeCommand(ctx, config.ModeStats, &configPath))
 	root.AddCommand(newValidateConfigCommand(&configPath))
 	root.AddCommand(newDryRunCommand(&configPath))
+	root.AddCommand(newSampleConfigCommand())
 
 	return root
 }
@@ -161,6 +162,40 @@ func newDryRunCommand(configPath *string) *cobra.Command {
 	return cmd
 }
 
+func newSampleConfigCommand() *cobra.Command {
+	var modeRaw string
+	var outputPath string
+	var overwrite bool
+
+	cmd := &cobra.Command{
+		Use:   "sample-config",
+		Short: "Write a sample configuration file to disk",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			mode, err := config.ParseMode(modeRaw)
+			if err != nil {
+				return err
+			}
+
+			outputPath = strings.TrimSpace(outputPath)
+			if outputPath == "" {
+				return errors.New("output path cannot be empty")
+			}
+
+			if err := config.WriteSampleFile(outputPath, mode, overwrite); err != nil {
+				return err
+			}
+
+			fmt.Printf("sample config written to %s\n", outputPath)
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVar(&modeRaw, "mode", string(config.ModeAgent), "mode to generate sample for: agent or stats")
+	cmd.Flags().StringVar(&outputPath, "output", "proxysql-agent.sample.yaml", "output path for sample YAML file")
+	cmd.Flags().BoolVar(&overwrite, "overwrite", false, "overwrite output file if it already exists")
+	return cmd
+}
+
 func addCommonConfigFlags(flags *pflag.FlagSet, bindings *[]flagBinding) {
 	flags.String("cluster-name", "", "Cluster name (for example db-store-1)")
 	bind(bindings, "cluster-name", "cluster_name", flagString)
@@ -251,6 +286,9 @@ func addCommonConfigFlags(flags *pflag.FlagSet, bindings *[]flagBinding) {
 
 	flags.Bool("user-writer-priority", false, "Prefer active writer for user source")
 	bind(bindings, "user-writer-priority", "user_sync.writer_priority", flagBool)
+
+	flags.Duration("server-disappearance-ttl", 0, "Grace period before deleting disappeared mysql_servers entries")
+	bind(bindings, "server-disappearance-ttl", "server_sync.disappearance_ttl", flagDuration)
 
 	flags.Duration("health-config-staleness-threshold", 0, "Config staleness threshold for health checks")
 	bind(bindings, "health-config-staleness-threshold", "health.config_staleness_threshold", flagDuration)

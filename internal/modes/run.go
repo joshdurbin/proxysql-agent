@@ -318,7 +318,14 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 
 		var serverReconciler *serversreconcile.Reconciler
 		if txRunner != nil && promotionManager != nil {
-			reconciler, err := serversreconcile.NewReconciler(txRunner, promotionManager, logger.With().Str("component", "server-reconciler").Logger())
+			reconciler, err := serversreconcile.NewReconciler(
+				txRunner,
+				promotionManager,
+				serversreconcile.Config{
+					DisappearanceTTL: cfg.ServerSync.DisappearanceTTL,
+				},
+				logger.With().Str("component", "server-reconciler").Logger(),
+			)
 			if err != nil {
 				return err
 			}
@@ -382,6 +389,21 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 		go watcher.WatchKVPrefix(ctx, cfg.QueryCachePrefix, consulwatch.WatchConfig{}, kvChanges)
 
 		go func() {
+			var serverReconcileTicker *time.Ticker
+			var serverReconcileCh <-chan time.Time
+			if serverReconciler != nil {
+				interval := cfg.SyncIntervals.FullReconcile
+				if interval <= 0 {
+					interval = cfg.SyncIntervals.ServiceWatchFallback
+				}
+				if interval <= 0 {
+					interval = 30 * time.Second
+				}
+				serverReconcileTicker = time.NewTicker(interval)
+				serverReconcileCh = serverReconcileTicker.C
+				defer serverReconcileTicker.Stop()
+			}
+
 			var userSyncTicker *time.Ticker
 			var userSyncCh <-chan time.Time
 			if userReconciler != nil {
@@ -390,7 +412,27 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 				defer userSyncTicker.Stop()
 			}
 
+			latestServiceNodes := make([]consulwatch.ServiceNode, 0)
 			latestMySQLNodes := make([]mysqlsource.Node, 0)
+			runServerReconcile := func(trigger string) {
+				if serverReconciler == nil {
+					return
+				}
+				started := time.Now()
+				desired, err := serversreconcile.BuildDesiredState(cfg.ClusterName, latestServiceNodes, cfg.HostgroupProliferation)
+				if err != nil {
+					metrics.ObserveReconcile("servers", time.Since(started), false)
+					consulLogger.Warn().Err(err).Str("trigger", trigger).Msg("skipping server reconcile")
+					return
+				}
+				if _, err := serverReconciler.Reconcile(ctx, desired); err != nil {
+					metrics.ObserveReconcile("servers", time.Since(started), false)
+					consulLogger.Error().Err(err).Str("trigger", trigger).Msg("server reconcile failed")
+					return
+				}
+				metrics.ObserveReconcile("servers", time.Since(started), true)
+				provider.RecordReconcileSuccess(time.Now().UTC())
+			}
 			runUserSync := func(trigger string) {
 				if userReconciler == nil {
 					return
@@ -425,6 +467,7 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 					return
 				case change := <-serviceChanges:
 					metrics.IncWatchEvent("service")
+					latestServiceNodes = append([]consulwatch.ServiceNode(nil), change.Nodes...)
 					latestMySQLNodes = consulNodesToMySQLSource(change.Nodes)
 
 					eventLogger := consulLogger.With().
@@ -464,23 +507,10 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 						topologyBootstrapped = true
 					}
 
-					if serverReconciler != nil {
-						started := time.Now()
-						desired, err := serversreconcile.BuildDesiredState(cfg.ClusterName, change.Nodes, cfg.HostgroupProliferation)
-						if err != nil {
-							metrics.ObserveReconcile("servers", time.Since(started), false)
-							consulLogger.Warn().Err(err).Msg("skipping server reconcile for current service change")
-							continue
-						}
-						if _, err := serverReconciler.Reconcile(ctx, desired); err != nil {
-							metrics.ObserveReconcile("servers", time.Since(started), false)
-							consulLogger.Error().Err(err).Msg("server reconcile failed")
-						} else {
-							metrics.ObserveReconcile("servers", time.Since(started), true)
-							provider.RecordReconcileSuccess(time.Now().UTC())
-						}
-					}
+					runServerReconcile("service-change")
 					runUserSync("service-change")
+				case <-serverReconcileCh:
+					runServerReconcile("interval")
 				case <-userSyncCh:
 					runUserSync("interval")
 				case change := <-kvChanges:
