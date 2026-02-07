@@ -184,7 +184,7 @@ func addCommonConfigFlags(flags *pflag.FlagSet, bindings *[]flagBinding) {
 	bind(bindings, "query-cache-prefix", "query_cache_prefix", flagString)
 
 	flags.Bool("promote-save-to-disk", false, "Save ProxySQL config to disk after successful apply")
-	bind(bindings, "promote-save-to-disk", "promote_save_to_disk", flagBool)
+	bind(bindings, "promote-save-to-disk", "promote.save_to_disk", flagBool)
 
 	flags.String("proxysql-admin-dsn", "", "ProxySQL admin DSN")
 	bind(bindings, "proxysql-admin-dsn", "sql.dsn", flagString)

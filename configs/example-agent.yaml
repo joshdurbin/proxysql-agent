@@ -137,7 +137,29 @@ sync_intervals:
   full_reconcile: 5m
 
 query_cache_prefix: "proxysql/query-rules/by-db-cluster"
-promote_save_to_disk: false
+promote:
+  save_to_disk: false
+  modules:
+    mysql_servers:
+      enabled: true
+      load_to_runtime: true
+      save_to_disk: false
+    mysql_replication_hostgroups:
+      enabled: true
+      load_to_runtime: true
+      save_to_disk: false
+    mysql_hostgroup_attributes:
+      enabled: true
+      load_to_runtime: true
+      save_to_disk: false
+    mysql_users:
+      enabled: true
+      load_to_runtime: true
+      save_to_disk: false
+    mysql_query_rules:
+      enabled: true
+      load_to_runtime: true
+      save_to_disk: false
 dry_run: false
 
 health:

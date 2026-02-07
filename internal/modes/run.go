@@ -6,16 +6,19 @@ import (
 
 	"github.com/joshdurbin/proxysql-agent/internal/config"
 	"github.com/joshdurbin/proxysql-agent/internal/httpserver"
+	"github.com/joshdurbin/proxysql-agent/internal/proxysql/promotion"
+	"github.com/joshdurbin/proxysql-agent/internal/proxysql/repository"
 	"github.com/joshdurbin/proxysql-agent/internal/sqlclient"
 	"github.com/rs/zerolog"
 )
 
 type probeProvider struct {
-	mode          config.Mode
-	started       time.Time
-	requireSQL    bool
-	sqlConfigured bool
-	sqlClient     *sqlclient.Client
+	mode           config.Mode
+	started        time.Time
+	requireSQL     bool
+	sqlConfigured  bool
+	promotionReady bool
+	sqlClient      *sqlclient.Client
 }
 
 func (p *probeProvider) ProbeState() httpserver.ProbeState {
@@ -23,9 +26,10 @@ func (p *probeProvider) ProbeState() httpserver.ProbeState {
 	ready := true
 
 	details := map[string]any{
-		"mode":     p.mode,
-		"uptime":   time.Since(p.started).String(),
-		"sql_used": p.sqlConfigured,
+		"mode":            p.mode,
+		"uptime":          time.Since(p.started).String(),
+		"sql_used":        p.sqlConfigured,
+		"promotion_ready": p.promotionReady,
 	}
 
 	if !p.sqlConfigured {
@@ -84,6 +88,41 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 		}
 		provider.sqlClient = client
 		client.Start(ctx)
+
+		promotionCfg := promotion.DefaultConfig()
+		promotionCfg.SaveToDisk = cfg.Promote.SaveToDisk
+		promotionCfg.Modules[promotion.ModuleMySQLServers] = promotion.ModulePolicy{
+			Enabled:       cfg.Promote.Modules.MySQLServers.Enabled,
+			LoadToRuntime: cfg.Promote.Modules.MySQLServers.LoadToRuntime,
+			SaveToDisk:    cfg.Promote.Modules.MySQLServers.SaveToDisk,
+		}
+		promotionCfg.Modules[promotion.ModuleMySQLReplicationHostgroups] = promotion.ModulePolicy{
+			Enabled:       cfg.Promote.Modules.MySQLReplicationHostgroups.Enabled,
+			LoadToRuntime: cfg.Promote.Modules.MySQLReplicationHostgroups.LoadToRuntime,
+			SaveToDisk:    cfg.Promote.Modules.MySQLReplicationHostgroups.SaveToDisk,
+		}
+		promotionCfg.Modules[promotion.ModuleMySQLHostgroupAttributes] = promotion.ModulePolicy{
+			Enabled:       cfg.Promote.Modules.MySQLHostgroupAttributes.Enabled,
+			LoadToRuntime: cfg.Promote.Modules.MySQLHostgroupAttributes.LoadToRuntime,
+			SaveToDisk:    cfg.Promote.Modules.MySQLHostgroupAttributes.SaveToDisk,
+		}
+		promotionCfg.Modules[promotion.ModuleMySQLUsers] = promotion.ModulePolicy{
+			Enabled:       cfg.Promote.Modules.MySQLUsers.Enabled,
+			LoadToRuntime: cfg.Promote.Modules.MySQLUsers.LoadToRuntime,
+			SaveToDisk:    cfg.Promote.Modules.MySQLUsers.SaveToDisk,
+		}
+		promotionCfg.Modules[promotion.ModuleMySQLQueryRules] = promotion.ModulePolicy{
+			Enabled:       cfg.Promote.Modules.MySQLQueryRules.Enabled,
+			LoadToRuntime: cfg.Promote.Modules.MySQLQueryRules.LoadToRuntime,
+			SaveToDisk:    cfg.Promote.Modules.MySQLQueryRules.SaveToDisk,
+		}
+
+		promotionLogger := logger.With().Str("component", "promotion").Logger()
+		txRunner := repository.NewSQLCTxRunner(client)
+		if _, err := promotion.NewManager(txRunner, promotionCfg, promotionLogger); err != nil {
+			return err
+		}
+		provider.promotionReady = true
 	}
 
 	httpLogger := logger.With().Str("component", "httpserver").Logger()

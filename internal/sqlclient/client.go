@@ -125,6 +125,41 @@ func (c *Client) QueryContext(ctx context.Context, query string, args ...any) (*
 	return rows, err
 }
 
+// WithTx runs fn in a SQL transaction and retries on transient failures using the same retry policy as other SQL operations.
+func (c *Client) WithTx(ctx context.Context, operation string, fn func(context.Context, *sql.Tx) error) error {
+	opName := "tx"
+	if strings.TrimSpace(operation) != "" {
+		opName = "tx:" + strings.TrimSpace(operation)
+	}
+
+	return c.withRetry(ctx, opName, func(runCtx context.Context, db *sql.DB) error {
+		beginCtx, cancel := context.WithTimeout(runCtx, c.cfg.OperationTimeout)
+		defer cancel()
+
+		tx, err := db.BeginTx(beginCtx, nil)
+		if err != nil {
+			return err
+		}
+
+		committed := false
+		defer func() {
+			if !committed {
+				_ = tx.Rollback()
+			}
+		}()
+
+		if err := fn(runCtx, tx); err != nil {
+			return err
+		}
+
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		committed = true
+		return nil
+	})
+}
+
 func (c *Client) Close() error {
 	return c.closeDB()
 }

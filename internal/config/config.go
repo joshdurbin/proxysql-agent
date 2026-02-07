@@ -130,6 +130,25 @@ type ResilienceConfig struct {
 	ProxySQL SQLRetryConfig `yaml:"proxysql"`
 }
 
+type PromotionModuleConfig struct {
+	Enabled       bool `yaml:"enabled"`
+	LoadToRuntime bool `yaml:"load_to_runtime"`
+	SaveToDisk    bool `yaml:"save_to_disk"`
+}
+
+type PromotionModulesConfig struct {
+	MySQLServers               PromotionModuleConfig `yaml:"mysql_servers"`
+	MySQLReplicationHostgroups PromotionModuleConfig `yaml:"mysql_replication_hostgroups"`
+	MySQLHostgroupAttributes   PromotionModuleConfig `yaml:"mysql_hostgroup_attributes"`
+	MySQLUsers                 PromotionModuleConfig `yaml:"mysql_users"`
+	MySQLQueryRules            PromotionModuleConfig `yaml:"mysql_query_rules"`
+}
+
+type PromotionConfig struct {
+	SaveToDisk bool                   `yaml:"save_to_disk"`
+	Modules    PromotionModulesConfig `yaml:"modules"`
+}
+
 type Config struct {
 	Mode                Mode   `yaml:"-"`
 	ConfigPath          string `yaml:"-"`
@@ -148,7 +167,8 @@ type Config struct {
 	UserSync               UserSyncConfig               `yaml:"user_sync"`
 	SyncIntervals          SyncIntervalsConfig          `yaml:"sync_intervals"`
 	QueryCachePrefix       string                       `yaml:"query_cache_prefix"`
-	PromoteSaveToDisk      bool                         `yaml:"promote_save_to_disk"`
+	PromoteSaveToDisk      bool                         `yaml:"promote_save_to_disk"` // Deprecated: use promote.save_to_disk
+	Promote                PromotionConfig              `yaml:"promote"`
 	DryRun                 bool                         `yaml:"dry_run"`
 	Health                 HealthConfig                 `yaml:"health"`
 	Resilience             ResilienceConfig             `yaml:"resilience"`
@@ -217,7 +237,17 @@ func Default(mode Mode) Config {
 		},
 		QueryCachePrefix:  envOrDefault("PROXYSQL_AGENT_QUERY_CACHE_PREFIX", "proxysql/query-rules/by-db-cluster"),
 		PromoteSaveToDisk: envBoolOrDefault("PROXYSQL_AGENT_PROMOTE_SAVE_TO_DISK", false),
-		DryRun:            envBoolOrDefault("PROXYSQL_AGENT_DRY_RUN", false),
+		Promote: PromotionConfig{
+			SaveToDisk: envBoolOrDefault("PROXYSQL_AGENT_PROMOTE_SAVE_TO_DISK", false),
+			Modules: PromotionModulesConfig{
+				MySQLServers:               defaultPromotionModuleConfig(),
+				MySQLReplicationHostgroups: defaultPromotionModuleConfig(),
+				MySQLHostgroupAttributes:   defaultPromotionModuleConfig(),
+				MySQLUsers:                 defaultPromotionModuleConfig(),
+				MySQLQueryRules:            defaultPromotionModuleConfig(),
+			},
+		},
+		DryRun: envBoolOrDefault("PROXYSQL_AGENT_DRY_RUN", false),
 		Health: HealthConfig{
 			ConfigStalenessThreshold: envDurationOrDefault("PROXYSQL_AGENT_HEALTH_CONFIG_STALENESS_THRESHOLD", 2*time.Minute),
 			QueryProbes:              []QueryProbeConfig{},
@@ -234,6 +264,14 @@ func Default(mode Mode) Config {
 	return cfg
 }
 
+func defaultPromotionModuleConfig() PromotionModuleConfig {
+	return PromotionModuleConfig{
+		Enabled:       true,
+		LoadToRuntime: true,
+		SaveToDisk:    false,
+	}
+}
+
 func Load(mode Mode, configPath string, vp *viper.Viper) (Config, error) {
 	cfg := Default(mode)
 	cfg.ConfigPath = strings.TrimSpace(configPath)
@@ -247,6 +285,9 @@ func Load(mode Mode, configPath string, vp *viper.Viper) (Config, error) {
 	cfg.SQL.DSN = strings.TrimSpace(cfg.SQL.DSN)
 	cfg.SQL.Enabled = cfg.SQL.DSN != ""
 	cfg.SQL.Retry = cfg.Resilience.ProxySQL
+	if cfg.PromoteSaveToDisk {
+		cfg.Promote.SaveToDisk = true
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -380,6 +421,9 @@ func (c Config) Validate() error {
 	if err := validateHealthConfig(c.Health); err != nil {
 		return err
 	}
+	if err := validatePromotionConfig(c.Promote); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -400,6 +444,7 @@ func (c Config) Redacted() map[string]any {
 		"readiness_require_sql":   c.ReadinessRequireSQL,
 		"query_cache_prefix":      c.QueryCachePrefix,
 		"promote_save_to_disk":    c.PromoteSaveToDisk,
+		"promote":                 c.Promote,
 		"dry_run":                 c.DryRun,
 		"hostgroup_proliferation": c.HostgroupProliferation,
 		"resource_groups":         c.ResourceGroups,
@@ -641,6 +686,32 @@ func validateHealthConfig(cfg HealthConfig) error {
 		if probe.Timeout <= 0 {
 			return fmt.Errorf("%s.timeout must be greater than zero", prefix)
 		}
+	}
+	return nil
+}
+
+func validatePromotionConfig(cfg PromotionConfig) error {
+	modules := []struct {
+		name   string
+		module PromotionModuleConfig
+	}{
+		{name: "promote.modules.mysql_servers", module: cfg.Modules.MySQLServers},
+		{name: "promote.modules.mysql_replication_hostgroups", module: cfg.Modules.MySQLReplicationHostgroups},
+		{name: "promote.modules.mysql_hostgroup_attributes", module: cfg.Modules.MySQLHostgroupAttributes},
+		{name: "promote.modules.mysql_users", module: cfg.Modules.MySQLUsers},
+		{name: "promote.modules.mysql_query_rules", module: cfg.Modules.MySQLQueryRules},
+	}
+	for _, entry := range modules {
+		if err := validatePromotionModuleConfig(entry.name, entry.module); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validatePromotionModuleConfig(name string, cfg PromotionModuleConfig) error {
+	if !cfg.Enabled && (cfg.LoadToRuntime || cfg.SaveToDisk) {
+		return fmt.Errorf("%s cannot set load_to_runtime/save_to_disk when enabled=false", name)
 	}
 	return nil
 }

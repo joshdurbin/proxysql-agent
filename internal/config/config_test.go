@@ -148,3 +148,19 @@ func TestValidateRejectsInvalidRegex(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestValidateRejectsInvalidPromotionModuleCombination(t *testing.T) {
+	t.Parallel()
+
+	cfg := Default(ModeAgent)
+	cfg.Promote.Modules.MySQLUsers.Enabled = false
+	cfg.Promote.Modules.MySQLUsers.LoadToRuntime = true
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	if !strings.Contains(err.Error(), "promote.modules.mysql_users") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
