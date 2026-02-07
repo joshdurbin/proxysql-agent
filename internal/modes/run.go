@@ -11,6 +11,7 @@ import (
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/promotion"
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/repository"
 	serversreconcile "github.com/joshdurbin/proxysql-agent/internal/reconcile/servers"
+	usersreconcile "github.com/joshdurbin/proxysql-agent/internal/reconcile/users"
 	"github.com/joshdurbin/proxysql-agent/internal/sqlclient"
 	"github.com/rs/zerolog"
 )
@@ -71,6 +72,7 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 	}
 	var promotionManager *promotion.Manager
 	var txRunner *repository.SQLCTxRunner
+	var userStateStore *usersreconcile.StateStore
 
 	if cfg.SQL.Enabled {
 		sqlCfg := sqlclient.Config{
@@ -173,6 +175,42 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 			serverReconciler = reconciler
 		}
 
+		var userReconciler *usersreconcile.Reconciler
+		if txRunner != nil && promotionManager != nil && cfg.MySQLSource.DSNTemplate != "" {
+			policy, err := usersreconcile.BuildPolicy(cfg)
+			if err != nil {
+				return err
+			}
+			store, err := usersreconcile.NewStateStore(cfg.UserSync.StateDBPath)
+			if err != nil {
+				return err
+			}
+			userStateStore = store
+
+			source, err := usersreconcile.NewMySQLSource(
+				cfg.MySQLSource.DSNTemplate,
+				cfg.MySQLSource.OperationTimeout,
+				topologyProbe,
+				logger.With().Str("component", "mysql-user-source").Logger(),
+			)
+			if err != nil {
+				return err
+			}
+
+			reconciler, err := usersreconcile.NewReconciler(
+				txRunner,
+				promotionManager,
+				source,
+				store,
+				policy,
+				logger.With().Str("component", "user-reconciler").Logger(),
+			)
+			if err != nil {
+				return err
+			}
+			userReconciler = reconciler
+		}
+
 		watcher := consulClient.NewWatcher()
 		serviceChanges := make(chan consulwatch.ServiceChange, 4)
 		kvChanges := make(chan consulwatch.KVChange, 4)
@@ -181,12 +219,46 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 		go watcher.WatchKVPrefix(ctx, cfg.QueryCachePrefix, consulwatch.WatchConfig{}, kvChanges)
 
 		go func() {
+			var userSyncTicker *time.Ticker
+			var userSyncCh <-chan time.Time
+			if userReconciler != nil {
+				userSyncTicker = time.NewTicker(cfg.SyncIntervals.UserSync)
+				userSyncCh = userSyncTicker.C
+				defer userSyncTicker.Stop()
+			}
+
+			latestMySQLNodes := make([]mysqlsource.Node, 0)
+			runUserSync := func(trigger string) {
+				if userReconciler == nil {
+					return
+				}
+				if len(latestMySQLNodes) == 0 {
+					consulLogger.Warn().Str("trigger", trigger).Msg("skipping user sync: no mysql nodes discovered yet")
+					return
+				}
+
+				summary, err := userReconciler.Reconcile(ctx, latestMySQLNodes)
+				if err != nil {
+					consulLogger.Error().Err(err).Str("trigger", trigger).Msg("user reconcile failed")
+					return
+				}
+				consulLogger.Info().
+					Str("trigger", trigger).
+					Str("source_node", summary.SourceNode).
+					Int("source_users", summary.SourceUsers).
+					Int("upserts", summary.Upserts).
+					Int("deletes", summary.Deletes).
+					Msg("user reconcile completed")
+			}
+
 			topologyBootstrapped := false
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case change := <-serviceChanges:
+					latestMySQLNodes = consulNodesToMySQLSource(change.Nodes)
+
 					eventLogger := consulLogger.With().
 						Str("watch", "service").
 						Str("service", change.Service).
@@ -234,6 +306,9 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 							consulLogger.Error().Err(err).Msg("server reconcile failed")
 						}
 					}
+					runUserSync("service-change")
+				case <-userSyncCh:
+					runUserSync("interval")
 				case change := <-kvChanges:
 					consulLogger.Info().
 						Str("watch", "kv").
@@ -253,6 +328,11 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 	if provider.sqlClient != nil {
 		if closeErr := provider.sqlClient.Close(); closeErr != nil {
 			logger.Warn().Err(closeErr).Msg("sql close during shutdown failed")
+		}
+	}
+	if userStateStore != nil {
+		if closeErr := userStateStore.Close(); closeErr != nil {
+			logger.Warn().Err(closeErr).Msg("user state store close during shutdown failed")
 		}
 	}
 	if err != nil {

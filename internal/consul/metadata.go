@@ -1,6 +1,7 @@
 package consul
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -118,7 +119,7 @@ func ParseDBServiceMetadata(serviceMeta, nodeMeta map[string]string) (DBServiceM
 	}
 
 	if len(errs) > 0 {
-		return DBServiceMetadata{}, fmt.Errorf(strings.Join(errs, "; "))
+		return DBServiceMetadata{}, errors.New(strings.Join(errs, "; "))
 	}
 	return meta, nil
 }
