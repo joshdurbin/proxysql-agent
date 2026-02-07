@@ -13,6 +13,7 @@ HTTP_ADDR ?= :8080
 COMPOSE_FILE ?= test/integration/docker-compose.yml
 SQLC_SCRIPT ?= scripts/generate-sqlc.sh
 INTEGRATION_TEST_DSN ?=
+COMPOSE_BIN ?= $(shell if docker compose version >/dev/null 2>&1; then printf '%s' "docker compose"; elif command -v docker-compose >/dev/null 2>&1; then printf '%s' "docker-compose"; fi)
 
 .DEFAULT_GOAL := help
 
@@ -63,11 +64,13 @@ sqlc-generate: ## Generate sqlc code via project script.
 
 .PHONY: integration-up
 integration-up: ## Start Docker integration environment.
-	docker compose -f $(COMPOSE_FILE) up -d
+	@if [ -z "$(COMPOSE_BIN)" ]; then echo "docker compose CLI not found (tried 'docker compose' and 'docker-compose')"; exit 1; fi
+	@$(COMPOSE_BIN) -f $(COMPOSE_FILE) up -d
 
 .PHONY: integration-down
 integration-down: ## Stop Docker integration environment and remove volumes.
-	docker compose -f $(COMPOSE_FILE) down -v
+	@if [ -z "$(COMPOSE_BIN)" ]; then echo "docker compose CLI not found (tried 'docker compose' and 'docker-compose')"; exit 1; fi
+	@$(COMPOSE_BIN) -f $(COMPOSE_FILE) down -v
 
 .PHONY: integration-scenarios
 integration-scenarios: ## Run integration scenario script.
