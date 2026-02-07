@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/joshdurbin/proxysql-agent/internal/config"
+	consulwatch "github.com/joshdurbin/proxysql-agent/internal/consul"
 	"github.com/joshdurbin/proxysql-agent/internal/httpserver"
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/promotion"
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/repository"
@@ -18,6 +19,7 @@ type probeProvider struct {
 	requireSQL     bool
 	sqlConfigured  bool
 	promotionReady bool
+	consulEnabled  bool
 	sqlClient      *sqlclient.Client
 }
 
@@ -30,6 +32,7 @@ func (p *probeProvider) ProbeState() httpserver.ProbeState {
 		"uptime":          time.Since(p.started).String(),
 		"sql_used":        p.sqlConfigured,
 		"promotion_ready": p.promotionReady,
+		"consul_enabled":  p.consulEnabled,
 	}
 
 	if !p.sqlConfigured {
@@ -62,6 +65,7 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 		started:       time.Now().UTC(),
 		requireSQL:    cfg.ReadinessRequireSQL,
 		sqlConfigured: cfg.SQL.Enabled,
+		consulEnabled: cfg.Mode == config.ModeAgent && cfg.Consul.Enabled,
 	}
 
 	if cfg.SQL.Enabled {
@@ -123,6 +127,56 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 			return err
 		}
 		provider.promotionReady = true
+	}
+
+	if cfg.Mode == config.ModeAgent && cfg.Consul.Enabled {
+		consulLogger := logger.With().Str("component", "consul").Logger()
+		consulClient, err := consulwatch.NewClient(consulwatch.Config{
+			Address:      cfg.Consul.Address,
+			Token:        cfg.Consul.Token,
+			Datacenter:   cfg.Consul.Datacenter,
+			WaitTime:     cfg.Consul.WaitTime,
+			ErrorBackoff: cfg.Consul.ErrorBackoff,
+		}, consulLogger)
+		if err != nil {
+			return err
+		}
+
+		watcher := consulClient.NewWatcher()
+		serviceChanges := make(chan consulwatch.ServiceChange, 4)
+		kvChanges := make(chan consulwatch.KVChange, 4)
+
+		go watcher.WatchService(ctx, cfg.UpstreamService, consulwatch.WatchConfig{}, serviceChanges)
+		go watcher.WatchKVPrefix(ctx, cfg.QueryCachePrefix, consulwatch.WatchConfig{}, kvChanges)
+
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case change := <-serviceChanges:
+					eventLogger := consulLogger.With().
+						Str("watch", "service").
+						Str("service", change.Service).
+						Uint64("index", change.Index).
+						Int("node_count", len(change.Nodes)).
+						Int("metadata_issue_count", len(change.MetadataIssues)).
+						Logger()
+					if len(change.MetadataIssues) > 0 {
+						eventLogger.Warn().Strs("issues", change.MetadataIssues).Msg("received service change with metadata validation issues")
+					} else {
+						eventLogger.Info().Msg("received service change event")
+					}
+				case change := <-kvChanges:
+					consulLogger.Info().
+						Str("watch", "kv").
+						Str("prefix", change.Prefix).
+						Uint64("index", change.Index).
+						Int("pair_count", len(change.Pairs)).
+						Msg("received kv change event")
+				}
+			}
+		}()
 	}
 
 	httpLogger := logger.With().Str("component", "httpserver").Logger()

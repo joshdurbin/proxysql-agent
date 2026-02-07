@@ -4,6 +4,13 @@ http_addr: ":8080"
 log_level: info
 readiness_require_sql: true
 
+consul:
+  enabled: true
+  address: "127.0.0.1:8500"
+  datacenter: ""
+  wait_time: 30s
+  error_backoff: 2s
+
 sql:
   driver: mysql
   dsn: "agent:agent@tcp(127.0.0.1:6032)/main"

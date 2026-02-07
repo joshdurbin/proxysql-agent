@@ -130,6 +130,15 @@ type ResilienceConfig struct {
 	ProxySQL SQLRetryConfig `yaml:"proxysql"`
 }
 
+type ConsulConfig struct {
+	Enabled      bool          `yaml:"enabled"`
+	Address      string        `yaml:"address"`
+	Token        string        `yaml:"token"`
+	Datacenter   string        `yaml:"datacenter"`
+	WaitTime     time.Duration `yaml:"wait_time"`
+	ErrorBackoff time.Duration `yaml:"error_backoff"`
+}
+
 type PromotionModuleConfig struct {
 	Enabled       bool `yaml:"enabled"`
 	LoadToRuntime bool `yaml:"load_to_runtime"`
@@ -150,13 +159,14 @@ type PromotionConfig struct {
 }
 
 type Config struct {
-	Mode                Mode   `yaml:"-"`
-	ConfigPath          string `yaml:"-"`
-	ClusterName         string `yaml:"cluster_name"`
-	UpstreamService     string `yaml:"upstream_service"`
-	HTTPAddr            string `yaml:"http_addr"`
-	LogLevel            string `yaml:"log_level"`
-	ReadinessRequireSQL bool   `yaml:"readiness_require_sql"`
+	Mode                Mode         `yaml:"-"`
+	ConfigPath          string       `yaml:"-"`
+	ClusterName         string       `yaml:"cluster_name"`
+	UpstreamService     string       `yaml:"upstream_service"`
+	HTTPAddr            string       `yaml:"http_addr"`
+	LogLevel            string       `yaml:"log_level"`
+	ReadinessRequireSQL bool         `yaml:"readiness_require_sql"`
+	Consul              ConsulConfig `yaml:"consul"`
 
 	SQL                    SQLConfig                    `yaml:"sql"`
 	HostgroupProliferation HostgroupProliferationConfig `yaml:"hostgroup_proliferation"`
@@ -190,6 +200,14 @@ func Default(mode Mode) Config {
 		HTTPAddr:            envOrDefault("PROXYSQL_AGENT_HTTP_ADDR", ":8080"),
 		LogLevel:            envOrDefault("PROXYSQL_AGENT_LOG_LEVEL", "info"),
 		ReadinessRequireSQL: envBoolOrDefault("PROXYSQL_AGENT_READINESS_REQUIRE_SQL", false),
+		Consul: ConsulConfig{
+			Enabled:      envBoolOrDefault("PROXYSQL_AGENT_CONSUL_ENABLED", false),
+			Address:      envOrDefault("PROXYSQL_AGENT_CONSUL_HTTP_ADDR", "127.0.0.1:8500"),
+			Token:        strings.TrimSpace(os.Getenv("PROXYSQL_AGENT_CONSUL_TOKEN")),
+			Datacenter:   envOrDefault("PROXYSQL_AGENT_CONSUL_DATACENTER", ""),
+			WaitTime:     envDurationOrDefault("PROXYSQL_AGENT_CONSUL_WAIT_TIME", 30*time.Second),
+			ErrorBackoff: envDurationOrDefault("PROXYSQL_AGENT_CONSUL_ERROR_BACKOFF", 2*time.Second),
+		},
 		SQL: SQLConfig{
 			Enabled:          false,
 			Driver:           envOrDefault("PROXYSQL_AGENT_SQL_DRIVER", "mysql"),
@@ -393,6 +411,9 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.QueryCachePrefix) == "" {
 		return errors.New("query_cache_prefix cannot be empty")
 	}
+	if err := validateConsul(c.Consul); err != nil {
+		return err
+	}
 
 	if err := validateSQL(c.SQL); err != nil {
 		return err
@@ -435,12 +456,20 @@ func (c Config) Redacted() map[string]any {
 	}
 
 	return map[string]any{
-		"config_path":             c.ConfigPath,
-		"mode":                    c.Mode,
-		"cluster_name":            c.ClusterName,
-		"upstream_service":        c.UpstreamService,
-		"http_addr":               c.HTTPAddr,
-		"log_level":               c.LogLevel,
+		"config_path":      c.ConfigPath,
+		"mode":             c.Mode,
+		"cluster_name":     c.ClusterName,
+		"upstream_service": c.UpstreamService,
+		"http_addr":        c.HTTPAddr,
+		"log_level":        c.LogLevel,
+		"consul": map[string]any{
+			"enabled":       c.Consul.Enabled,
+			"address":       c.Consul.Address,
+			"token":         redactToken(c.Consul.Token),
+			"datacenter":    c.Consul.Datacenter,
+			"wait_time":     c.Consul.WaitTime,
+			"error_backoff": c.Consul.ErrorBackoff,
+		},
 		"readiness_require_sql":   c.ReadinessRequireSQL,
 		"query_cache_prefix":      c.QueryCachePrefix,
 		"promote_save_to_disk":    c.PromoteSaveToDisk,
@@ -495,6 +524,21 @@ func validateSQL(cfg SQLConfig) error {
 	}
 	if err := validateRetry(cfg.Retry); err != nil {
 		return fmt.Errorf("sql.retry invalid: %w", err)
+	}
+	return nil
+}
+
+func validateConsul(cfg ConsulConfig) error {
+	if cfg.Enabled {
+		if strings.TrimSpace(cfg.Address) == "" {
+			return errors.New("consul.address cannot be empty when consul.enabled=true")
+		}
+	}
+	if cfg.WaitTime <= 0 {
+		return errors.New("consul.wait_time must be greater than zero")
+	}
+	if cfg.ErrorBackoff <= 0 {
+		return errors.New("consul.error_backoff must be greater than zero")
 	}
 	return nil
 }
@@ -725,6 +769,14 @@ func redactDSN(raw string) string {
 		return "***"
 	}
 	return "***" + raw[at:]
+}
+
+func redactToken(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	return "***"
 }
 
 func envOrDefault(key, fallback string) string {

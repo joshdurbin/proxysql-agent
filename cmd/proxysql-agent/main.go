@@ -174,6 +174,24 @@ func addCommonConfigFlags(flags *pflag.FlagSet, bindings *[]flagBinding) {
 	flags.String("log-level", "", "Log level (debug, info, warn, error)")
 	bind(bindings, "log-level", "log_level", flagString)
 
+	flags.Bool("consul-enabled", false, "Enable Consul watchers")
+	bind(bindings, "consul-enabled", "consul.enabled", flagBool)
+
+	flags.String("consul-http-addr", "", "Consul HTTP address (host:port)")
+	bind(bindings, "consul-http-addr", "consul.address", flagString)
+
+	flags.String("consul-token", "", "Consul ACL token")
+	bind(bindings, "consul-token", "consul.token", flagString)
+
+	flags.String("consul-datacenter", "", "Consul datacenter")
+	bind(bindings, "consul-datacenter", "consul.datacenter", flagString)
+
+	flags.Duration("consul-wait-time", 0, "Consul blocking query wait time")
+	bind(bindings, "consul-wait-time", "consul.wait_time", flagDuration)
+
+	flags.Duration("consul-error-backoff", 0, "Consul retry backoff after watch errors")
+	bind(bindings, "consul-error-backoff", "consul.error_backoff", flagDuration)
+
 	flags.Bool("readiness-require-sql", false, "Mark readiness unhealthy if SQL is disconnected")
 	bind(bindings, "readiness-require-sql", "readiness_require_sql", flagBool)
 

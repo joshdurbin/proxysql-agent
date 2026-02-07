@@ -28,6 +28,11 @@ cluster_name: db-store-9
 upstream_service: db-store-9
 http_addr: ":19090"
 log_level: debug
+consul:
+  enabled: true
+  address: "127.0.0.1:8500"
+  wait_time: 15s
+  error_backoff: 2s
 sql:
   dsn: "agent:agent@tcp(127.0.0.1:6032)/main"
 hostgroup_proliferation:
@@ -109,6 +114,9 @@ resilience:
 	if got, want := cfg.SQL.Retry.MaxRetries, 7; got != want {
 		t.Fatalf("sql retry mirror mismatch: got %d want %d", got, want)
 	}
+	if !cfg.Consul.Enabled {
+		t.Fatal("expected consul.enabled=true")
+	}
 }
 
 func TestValidateRejectsInvalidHostgroupPair(t *testing.T) {
@@ -161,6 +169,22 @@ func TestValidateRejectsInvalidPromotionModuleCombination(t *testing.T) {
 		t.Fatal("expected validation error")
 	}
 	if !strings.Contains(err.Error(), "promote.modules.mysql_users") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestValidateRejectsConsulEnabledWithoutAddress(t *testing.T) {
+	t.Parallel()
+
+	cfg := Default(ModeAgent)
+	cfg.Consul.Enabled = true
+	cfg.Consul.Address = ""
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	if !strings.Contains(err.Error(), "consul.address") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
