@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/rs/zerolog"
 )
 
@@ -49,6 +50,7 @@ func New(addr, mode string, provider StateProvider, logger zerolog.Logger) *Serv
 	mux.HandleFunc("/healthz", s.healthHandler)
 	mux.HandleFunc("/readyz", s.readyHandler)
 	mux.HandleFunc("/status", s.statusHandler)
+	mux.Handle("/metrics", promhttp.Handler())
 
 	return s
 }

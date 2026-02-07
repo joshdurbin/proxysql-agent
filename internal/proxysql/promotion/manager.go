@@ -16,6 +16,10 @@ type TxRunner interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
+type CommandObserver interface {
+	ObservePromotion(module, action string, success bool)
+}
+
 type ModulePolicy struct {
 	Enabled       bool
 	LoadToRuntime bool
@@ -103,17 +107,22 @@ type Manager struct {
 	runner TxRunner
 	cfg    Config
 	logger zerolog.Logger
+	obs    CommandObserver
 	mu     sync.Mutex
 }
 
-func NewManager(runner TxRunner, cfg Config, logger zerolog.Logger) (*Manager, error) {
+func NewManager(runner TxRunner, cfg Config, logger zerolog.Logger, observers ...CommandObserver) (*Manager, error) {
 	if runner == nil {
 		return nil, errors.New("tx runner cannot be nil")
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	return &Manager{runner: runner, cfg: cfg, logger: logger}, nil
+	var observer CommandObserver
+	if len(observers) > 0 {
+		observer = observers[0]
+	}
+	return &Manager{runner: runner, cfg: cfg, logger: logger, obs: observer}, nil
 }
 
 func (m *Manager) Apply(ctx context.Context, plan Plan) error {
@@ -228,8 +237,10 @@ func (m *Manager) loadToRuntime(ctx context.Context, module Module) error {
 	}
 	query := fmt.Sprintf("load %s to runtime", target)
 	if _, err := m.runner.ExecContext(ctx, query); err != nil {
+		m.observe(module, "load_to_runtime", false)
 		return fmt.Errorf("load to runtime failed for module %s: %w", module, err)
 	}
+	m.observe(module, "load_to_runtime", true)
 	m.logger.Info().Str("module", string(module)).Str("query", query).Msg("promotion load-to-runtime executed")
 	return nil
 }
@@ -241,8 +252,17 @@ func (m *Manager) saveToDisk(ctx context.Context, module Module) error {
 	}
 	query := fmt.Sprintf("save %s to disk", target)
 	if _, err := m.runner.ExecContext(ctx, query); err != nil {
+		m.observe(module, "save_to_disk", false)
 		return fmt.Errorf("save to disk failed for module %s: %w", module, err)
 	}
+	m.observe(module, "save_to_disk", true)
 	m.logger.Info().Str("module", string(module)).Str("query", query).Msg("promotion save-to-disk executed")
 	return nil
+}
+
+func (m *Manager) observe(module Module, action string, success bool) {
+	if m.obs == nil {
+		return
+	}
+	m.obs.ObservePromotion(string(module), action, success)
 }

@@ -2,11 +2,13 @@ package modes
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/joshdurbin/proxysql-agent/internal/config"
 	consulwatch "github.com/joshdurbin/proxysql-agent/internal/consul"
 	"github.com/joshdurbin/proxysql-agent/internal/httpserver"
+	agentmetrics "github.com/joshdurbin/proxysql-agent/internal/metrics"
 	"github.com/joshdurbin/proxysql-agent/internal/mysqlsource"
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/promotion"
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/repository"
@@ -25,11 +27,55 @@ type probeProvider struct {
 	promotionReady bool
 	consulEnabled  bool
 	sqlClient      *sqlclient.Client
+	staleness      time.Duration
+	queryProbeDefs []config.QueryProbeConfig
+	metrics        *agentmetrics.Collector
+
+	mu                   sync.RWMutex
+	lastReconcileSuccess time.Time
+	queryProbeResults    map[string]queryProbeResult
+}
+
+type queryProbeResult struct {
+	Target   string
+	LastRun  time.Time
+	Duration time.Duration
+	Success  bool
+	Error    string
+}
+
+func (p *probeProvider) RecordReconcileSuccess(at time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lastReconcileSuccess = at.UTC()
+}
+
+func (p *probeProvider) RecordQueryProbe(name, target string, success bool, duration time.Duration, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	result := queryProbeResult{
+		Target:   target,
+		LastRun:  time.Now().UTC(),
+		Duration: duration,
+		Success:  success,
+	}
+	if err != nil {
+		result.Error = err.Error()
+	}
+	p.queryProbeResults[name] = result
 }
 
 func (p *probeProvider) ProbeState() httpserver.ProbeState {
 	healthy := true
 	ready := true
+
+	p.mu.RLock()
+	lastReconcile := p.lastReconcileSuccess
+	queryProbeResults := make(map[string]queryProbeResult, len(p.queryProbeResults))
+	for name, result := range p.queryProbeResults {
+		queryProbeResults[name] = result
+	}
+	p.mu.RUnlock()
 
 	details := map[string]any{
 		"mode":            p.mode,
@@ -60,16 +106,75 @@ func (p *probeProvider) ProbeState() httpserver.ProbeState {
 		}
 	}
 
+	now := time.Now().UTC()
+	if p.staleness > 0 && p.mode == config.ModeAgent {
+		if lastReconcile.IsZero() {
+			healthy = false
+			ready = false
+			details["config_staleness_seconds"] = -1
+			details["config_stale"] = true
+		} else {
+			age := now.Sub(lastReconcile)
+			details["config_staleness_seconds"] = age.Seconds()
+			details["config_stale"] = age > p.staleness
+			if p.metrics != nil {
+				p.metrics.SetConfigStaleness(age)
+			}
+			if age > p.staleness {
+				healthy = false
+				ready = false
+			}
+		}
+	}
+
+	if len(p.queryProbeDefs) > 0 {
+		probesHealthy := true
+		probeDetails := make(map[string]any, len(p.queryProbeDefs))
+		for _, def := range p.queryProbeDefs {
+			result, ok := queryProbeResults[def.Name]
+			if !ok {
+				probesHealthy = false
+				probeDetails[def.Name] = map[string]any{
+					"target":  def.Target,
+					"success": false,
+					"error":   "probe not run yet",
+				}
+				continue
+			}
+			if !result.Success {
+				probesHealthy = false
+			}
+			probeDetails[def.Name] = map[string]any{
+				"target":   result.Target,
+				"success":  result.Success,
+				"duration": result.Duration.String(),
+				"last_run": result.LastRun,
+				"error":    result.Error,
+			}
+		}
+		details["query_probes"] = probeDetails
+		if !probesHealthy {
+			healthy = false
+			ready = false
+		}
+	}
+
 	return httpserver.ProbeState{Healthy: healthy, Ready: ready, Details: details}
 }
 
 func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
+	metrics := agentmetrics.Global()
+
 	provider := &probeProvider{
-		mode:          cfg.Mode,
-		started:       time.Now().UTC(),
-		requireSQL:    cfg.ReadinessRequireSQL,
-		sqlConfigured: cfg.SQL.Enabled,
-		consulEnabled: cfg.Mode == config.ModeAgent && cfg.Consul.Enabled,
+		mode:              cfg.Mode,
+		started:           time.Now().UTC(),
+		requireSQL:        cfg.ReadinessRequireSQL,
+		sqlConfigured:     cfg.SQL.Enabled,
+		consulEnabled:     cfg.Mode == config.ModeAgent && cfg.Consul.Enabled,
+		staleness:         cfg.Health.ConfigStalenessThreshold,
+		queryProbeDefs:    append([]config.QueryProbeConfig(nil), cfg.Health.QueryProbes...),
+		queryProbeResults: make(map[string]queryProbeResult),
+		metrics:           metrics,
 	}
 	var promotionManager *promotion.Manager
 	var txRunner *repository.SQLCTxRunner
@@ -130,12 +235,56 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 
 		promotionLogger := logger.With().Str("component", "promotion").Logger()
 		txRunner = repository.NewSQLCTxRunner(client)
-		manager, err := promotion.NewManager(txRunner, promotionCfg, promotionLogger)
+		manager, err := promotion.NewManager(txRunner, promotionCfg, promotionLogger, metrics)
 		if err != nil {
 			return err
 		}
 		promotionManager = manager
 		provider.promotionReady = true
+	}
+
+	if cfg.SQL.Enabled && len(cfg.Health.QueryProbes) > 0 {
+		probeInterval := 15 * time.Second
+		if cfg.Health.ConfigStalenessThreshold > 0 {
+			candidate := cfg.Health.ConfigStalenessThreshold / 2
+			if candidate > 0 && candidate < probeInterval {
+				probeInterval = candidate
+			}
+		}
+		if probeInterval < time.Second {
+			probeInterval = time.Second
+		}
+
+		runProbes := func() {
+			for _, probe := range cfg.Health.QueryProbes {
+				start := time.Now()
+				probeCtx, cancel := context.WithTimeout(ctx, probe.Timeout)
+				rows, err := provider.sqlClient.QueryContext(probeCtx, probe.Query)
+				if rows != nil {
+					_ = rows.Close()
+				}
+				cancel()
+
+				success := err == nil
+				duration := time.Since(start)
+				provider.RecordQueryProbe(probe.Name, probe.Target, success, duration, err)
+				metrics.SetQueryProbeStatus(probe.Name, probe.Target, success)
+			}
+		}
+
+		go func() {
+			ticker := time.NewTicker(probeInterval)
+			defer ticker.Stop()
+			runProbes()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					runProbes()
+				}
+			}
+		}()
 	}
 
 	if cfg.Mode == config.ModeAgent && cfg.Consul.Enabled {
@@ -251,11 +400,15 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 					return
 				}
 
+				started := time.Now()
 				summary, err := userReconciler.Reconcile(ctx, latestMySQLNodes)
 				if err != nil {
+					metrics.ObserveReconcile("users", time.Since(started), false)
 					consulLogger.Error().Err(err).Str("trigger", trigger).Msg("user reconcile failed")
 					return
 				}
+				metrics.ObserveReconcile("users", time.Since(started), true)
+				provider.RecordReconcileSuccess(time.Now().UTC())
 				consulLogger.Info().
 					Str("trigger", trigger).
 					Str("source_node", summary.SourceNode).
@@ -271,6 +424,7 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 				case <-ctx.Done():
 					return
 				case change := <-serviceChanges:
+					metrics.IncWatchEvent("service")
 					latestMySQLNodes = consulNodesToMySQLSource(change.Nodes)
 
 					eventLogger := consulLogger.With().
@@ -311,19 +465,26 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 					}
 
 					if serverReconciler != nil {
+						started := time.Now()
 						desired, err := serversreconcile.BuildDesiredState(cfg.ClusterName, change.Nodes, cfg.HostgroupProliferation)
 						if err != nil {
+							metrics.ObserveReconcile("servers", time.Since(started), false)
 							consulLogger.Warn().Err(err).Msg("skipping server reconcile for current service change")
 							continue
 						}
 						if _, err := serverReconciler.Reconcile(ctx, desired); err != nil {
+							metrics.ObserveReconcile("servers", time.Since(started), false)
 							consulLogger.Error().Err(err).Msg("server reconcile failed")
+						} else {
+							metrics.ObserveReconcile("servers", time.Since(started), true)
+							provider.RecordReconcileSuccess(time.Now().UTC())
 						}
 					}
 					runUserSync("service-change")
 				case <-userSyncCh:
 					runUserSync("interval")
 				case change := <-kvChanges:
+					metrics.IncWatchEvent("kv")
 					consulLogger.Info().
 						Str("watch", "kv").
 						Str("prefix", change.Prefix).
@@ -332,16 +493,21 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 						Msg("received kv change event")
 
 					if queryRulesReconciler != nil {
+						started := time.Now()
 						desired, err := queryrulesreconcile.ParseKVPolicies(change.Prefix, cfg.ClusterName, change.Pairs)
 						if err != nil {
+							metrics.ObserveReconcile("query_rules", time.Since(started), false)
 							consulLogger.Error().Err(err).Msg("failed to parse query rule policies from consul kv payload")
 							continue
 						}
 						summary, err := queryRulesReconciler.Reconcile(ctx, desired)
 						if err != nil {
+							metrics.ObserveReconcile("query_rules", time.Since(started), false)
 							consulLogger.Error().Err(err).Msg("query rule reconcile failed")
 							continue
 						}
+						metrics.ObserveReconcile("query_rules", time.Since(started), true)
+						provider.RecordReconcileSuccess(time.Now().UTC())
 						consulLogger.Info().
 							Int("upserts", summary.Upserts).
 							Int("deletes", summary.Deletes).
