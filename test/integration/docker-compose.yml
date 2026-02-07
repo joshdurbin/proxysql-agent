@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   consul:
     image: hashicorp/consul:1.21
@@ -15,6 +13,8 @@ services:
       --server-id=1
       --log-bin=mysql-bin
       --binlog-format=ROW
+      --gtid-mode=ON
+      --enforce-gtid-consistency=ON
       --default-authentication-plugin=caching_sha2_password
       --skip-name-resolve
     environment:
@@ -27,12 +27,15 @@ services:
     networks:
       - proxysql-agent-int
 
-  mysql-reader:
+  mysql-replica-1:
     image: mysql:8.0.40
     command: >
       --server-id=2
-      --read-only=ON
-      --super-read-only=ON
+      --relay-log=relay-bin
+      --log-bin=mysql-bin
+      --log-replica-updates=ON
+      --gtid-mode=ON
+      --enforce-gtid-consistency=ON
       --default-authentication-plugin=caching_sha2_password
       --skip-name-resolve
     environment:
@@ -41,7 +44,40 @@ services:
     ports:
       - "33062:3306"
     volumes:
-      - ./mysql/reader-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./mysql/replica-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - proxysql-agent-int
+
+  mysql-replica-2:
+    image: mysql:8.0.40
+    command: >
+      --server-id=3
+      --relay-log=relay-bin
+      --log-bin=mysql-bin
+      --log-replica-updates=ON
+      --gtid-mode=ON
+      --enforce-gtid-consistency=ON
+      --default-authentication-plugin=caching_sha2_password
+      --skip-name-resolve
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_DATABASE: appdb
+    ports:
+      - "33063:3306"
+    volumes:
+      - ./mysql/replica-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - proxysql-agent-int
+
+  mysql-replication-bootstrap:
+    image: mysql:8.0.40
+    depends_on:
+      - mysql-writer
+      - mysql-replica-1
+      - mysql-replica-2
+    volumes:
+      - ./mysql/setup-replication.sh:/scripts/setup-replication.sh:ro
+    command: ["/bin/bash", "/scripts/setup-replication.sh"]
     networks:
       - proxysql-agent-int
 
@@ -56,7 +92,8 @@ services:
       - proxysql-agent-int
     depends_on:
       - mysql-writer
-      - mysql-reader
+      - mysql-replica-1
+      - mysql-replica-2
 
 networks:
   proxysql-agent-int:
