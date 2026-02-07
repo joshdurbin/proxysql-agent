@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/spf13/viper"
 )
 
 func TestDefaultConfigValid(t *testing.T) {
@@ -16,7 +18,7 @@ func TestDefaultConfigValid(t *testing.T) {
 	}
 }
 
-func TestLoadConfigFileAndCLIOverride(t *testing.T) {
+func TestLoadConfigFileAndOverride(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -76,11 +78,18 @@ resilience:
     jitter: 100ms
     ping_interval: 5s
 `
-	if err := osWriteFile(path, []byte(strings.TrimSpace(content))); err != nil {
+	if err := os.WriteFile(path, []byte(strings.TrimSpace(content)), 0o644); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
-	cfg, err := Load(ModeAgent, []string{"--config", path, "--http-addr", ":20000"})
+	vp := viper.New()
+	vp.SetConfigFile(path)
+	if err := vp.ReadInConfig(); err != nil {
+		t.Fatalf("read config with viper: %v", err)
+	}
+	vp.Set("http_addr", ":20000")
+
+	cfg, err := Load(ModeAgent, path, vp)
 	if err != nil {
 		t.Fatalf("load should succeed: %v", err)
 	}
@@ -138,8 +147,4 @@ func TestValidateRejectsInvalidRegex(t *testing.T) {
 	if !strings.Contains(err.Error(), "frontend_limits.regex_rules") {
 		t.Fatalf("unexpected error: %v", err)
 	}
-}
-
-func osWriteFile(path string, content []byte) error {
-	return os.WriteFile(path, content, 0o644)
 }

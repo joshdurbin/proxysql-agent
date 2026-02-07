@@ -3,7 +3,6 @@ package config
 import (
 	"bytes"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"regexp"
@@ -11,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
 )
 
@@ -234,48 +234,18 @@ func Default(mode Mode) Config {
 	return cfg
 }
 
-func Load(mode Mode, args []string) (Config, error) {
+func Load(mode Mode, configPath string, vp *viper.Viper) (Config, error) {
 	cfg := Default(mode)
+	cfg.ConfigPath = strings.TrimSpace(configPath)
 
-	configPath, err := findConfigPathArg(args)
-	if err != nil {
-		return Config{}, err
-	}
-
-	if configPath != "" {
-		if err := applyConfigFile(&cfg, configPath); err != nil {
+	if vp != nil {
+		if err := mergeFromViper(&cfg, vp); err != nil {
 			return Config{}, err
 		}
-		cfg.ConfigPath = configPath
-	}
-
-	fs := flag.NewFlagSet(string(mode), flag.ContinueOnError)
-	fs.StringVar(&cfg.ConfigPath, "config", cfg.ConfigPath, "Path to YAML config file")
-	fs.StringVar(&cfg.HTTPAddr, "http-addr", cfg.HTTPAddr, "HTTP bind address for health/readiness endpoints")
-	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "Log level (debug, info, warn, error)")
-	fs.BoolVar(&cfg.ReadinessRequireSQL, "readiness-require-sql", cfg.ReadinessRequireSQL, "Mark readiness unhealthy when SQL is disconnected")
-	fs.BoolVar(&cfg.DryRun, "dry-run", cfg.DryRun, "Dry-run mode without mutating behavior")
-	fs.StringVar(&cfg.UpstreamService, "upstream-service", cfg.UpstreamService, "Consul service name for upstream db cluster")
-
-	fs.StringVar(&cfg.SQL.Driver, "sql-driver", cfg.SQL.Driver, "SQL driver name")
-	fs.StringVar(&cfg.SQL.DSN, "proxysql-admin-dsn", cfg.SQL.DSN, "ProxySQL admin DSN")
-	fs.IntVar(&cfg.SQL.MaxOpenConns, "sql-max-open-conns", cfg.SQL.MaxOpenConns, "SQL max open connections")
-	fs.IntVar(&cfg.SQL.MaxIdleConns, "sql-max-idle-conns", cfg.SQL.MaxIdleConns, "SQL max idle connections")
-	fs.DurationVar(&cfg.SQL.ConnMaxLifetime, "sql-conn-max-lifetime", cfg.SQL.ConnMaxLifetime, "SQL connection max lifetime")
-	fs.DurationVar(&cfg.SQL.OperationTimeout, "sql-operation-timeout", cfg.SQL.OperationTimeout, "SQL operation timeout")
-	fs.IntVar(&cfg.Resilience.ProxySQL.MaxRetries, "sql-max-retries", cfg.Resilience.ProxySQL.MaxRetries, "SQL retries per operation")
-	fs.DurationVar(&cfg.Resilience.ProxySQL.InitialBackoff, "sql-initial-backoff", cfg.Resilience.ProxySQL.InitialBackoff, "SQL initial retry backoff")
-	fs.DurationVar(&cfg.Resilience.ProxySQL.MaxBackoff, "sql-max-backoff", cfg.Resilience.ProxySQL.MaxBackoff, "SQL max retry backoff")
-	fs.DurationVar(&cfg.Resilience.ProxySQL.Jitter, "sql-jitter", cfg.Resilience.ProxySQL.Jitter, "SQL retry jitter")
-	fs.DurationVar(&cfg.Resilience.ProxySQL.PingInterval, "sql-ping-interval", cfg.Resilience.ProxySQL.PingInterval, "SQL background ping interval")
-
-	if err := fs.Parse(args); err != nil {
-		return Config{}, err
 	}
 
 	cfg.SQL.DSN = strings.TrimSpace(cfg.SQL.DSN)
 	cfg.SQL.Enabled = cfg.SQL.DSN != ""
-	cfg.ConfigPath = strings.TrimSpace(cfg.ConfigPath)
 	cfg.SQL.Retry = cfg.Resilience.ProxySQL
 
 	if err := cfg.Validate(); err != nil {
@@ -283,6 +253,84 @@ func Load(mode Mode, args []string) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func mergeFromViper(cfg *Config, vp *viper.Viper) error {
+	settings := vp.AllSettings()
+	if len(settings) == 0 {
+		return nil
+	}
+
+	normalized := normalizeMap(settings)
+	raw, err := yaml.Marshal(normalized)
+	if err != nil {
+		return fmt.Errorf("marshal viper settings: %w", err)
+	}
+
+	decoder := yaml.NewDecoder(bytes.NewReader(raw))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(cfg); err != nil {
+		return fmt.Errorf("decode viper settings: %w", err)
+	}
+
+	return nil
+}
+
+func normalizeMap(input map[string]any) map[string]any {
+	out := make(map[string]any, len(input))
+	for key, value := range input {
+		normalizedKey := strings.ReplaceAll(key, "-", "_")
+		parts := strings.Split(normalizedKey, ".")
+		setNestedValue(out, parts, normalizeValue(value))
+	}
+	return out
+}
+
+func normalizeValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return normalizeMap(typed)
+	case map[any]any:
+		converted := make(map[string]any, len(typed))
+		for k, v := range typed {
+			converted[fmt.Sprint(k)] = v
+		}
+		return normalizeMap(converted)
+	case []any:
+		result := make([]any, 0, len(typed))
+		for _, item := range typed {
+			result = append(result, normalizeValue(item))
+		}
+		return result
+	default:
+		return value
+	}
+}
+
+func setNestedValue(target map[string]any, parts []string, value any) {
+	if len(parts) == 0 {
+		return
+	}
+	if len(parts) == 1 {
+		target[parts[0]] = value
+		return
+	}
+
+	head := parts[0]
+	nextRaw, ok := target[head]
+	if !ok {
+		next := make(map[string]any)
+		target[head] = next
+		setNestedValue(next, parts[1:], value)
+		return
+	}
+
+	next, ok := nextRaw.(map[string]any)
+	if !ok {
+		next = make(map[string]any)
+		target[head] = next
+	}
+	setNestedValue(next, parts[1:], value)
 }
 
 func (c Config) Validate() error {
@@ -379,39 +427,6 @@ func (c Config) Redacted() map[string]any {
 			},
 		},
 	}
-}
-
-func findConfigPathArg(args []string) (string, error) {
-	var configPath string
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--config":
-			if i+1 >= len(args) {
-				return "", errors.New("--config requires a path")
-			}
-			configPath = strings.TrimSpace(args[i+1])
-			i++
-		case strings.HasPrefix(arg, "--config="):
-			configPath = strings.TrimSpace(strings.TrimPrefix(arg, "--config="))
-		}
-	}
-	return configPath, nil
-}
-
-func applyConfigFile(cfg *Config, path string) error {
-	bytesRaw, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("read config file %q: %w", path, err)
-	}
-
-	decoder := yaml.NewDecoder(bytes.NewReader(bytesRaw))
-	decoder.KnownFields(true)
-	if err := decoder.Decode(cfg); err != nil {
-		return fmt.Errorf("decode config file %q: %w", path, err)
-	}
-
-	return nil
 }
 
 func validateSQL(cfg SQLConfig) error {
