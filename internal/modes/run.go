@@ -10,6 +10,7 @@ import (
 	"github.com/joshdurbin/proxysql-agent/internal/mysqlsource"
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/promotion"
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/repository"
+	serversreconcile "github.com/joshdurbin/proxysql-agent/internal/reconcile/servers"
 	"github.com/joshdurbin/proxysql-agent/internal/sqlclient"
 	"github.com/rs/zerolog"
 )
@@ -68,6 +69,8 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 		sqlConfigured: cfg.SQL.Enabled,
 		consulEnabled: cfg.Mode == config.ModeAgent && cfg.Consul.Enabled,
 	}
+	var promotionManager *promotion.Manager
+	var txRunner *repository.SQLCTxRunner
 
 	if cfg.SQL.Enabled {
 		sqlCfg := sqlclient.Config{
@@ -123,10 +126,12 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 		}
 
 		promotionLogger := logger.With().Str("component", "promotion").Logger()
-		txRunner := repository.NewSQLCTxRunner(client)
-		if _, err := promotion.NewManager(txRunner, promotionCfg, promotionLogger); err != nil {
+		txRunner = repository.NewSQLCTxRunner(client)
+		manager, err := promotion.NewManager(txRunner, promotionCfg, promotionLogger)
+		if err != nil {
 			return err
 		}
+		promotionManager = manager
 		provider.promotionReady = true
 	}
 
@@ -157,6 +162,15 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 				return err
 			}
 			topologyProbe = probe
+		}
+
+		var serverReconciler *serversreconcile.Reconciler
+		if txRunner != nil && promotionManager != nil {
+			reconciler, err := serversreconcile.NewReconciler(txRunner, promotionManager, logger.With().Str("component", "server-reconciler").Logger())
+			if err != nil {
+				return err
+			}
+			serverReconciler = reconciler
 		}
 
 		watcher := consulClient.NewWatcher()
@@ -208,6 +222,17 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 						}
 						logEntry.Msg("initial topology probe completed")
 						topologyBootstrapped = true
+					}
+
+					if serverReconciler != nil {
+						desired, err := serversreconcile.BuildDesiredState(cfg.ClusterName, change.Nodes, cfg.HostgroupProliferation)
+						if err != nil {
+							consulLogger.Warn().Err(err).Msg("skipping server reconcile for current service change")
+							continue
+						}
+						if _, err := serverReconciler.Reconcile(ctx, desired); err != nil {
+							consulLogger.Error().Err(err).Msg("server reconcile failed")
+						}
 					}
 				case change := <-kvChanges:
 					consulLogger.Info().

@@ -1,0 +1,128 @@
+package servers
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/joshdurbin/proxysql-agent/internal/config"
+	consulwatch "github.com/joshdurbin/proxysql-agent/internal/consul"
+)
+
+func TestBuildDesiredState(t *testing.T) {
+	t.Parallel()
+
+	proliferation := config.HostgroupProliferationConfig{
+		Pools: []config.HostgroupPoolConfig{
+			{
+				Name:            "services",
+				WriterHostgroup: 1,
+				ReaderHostgroup: 2,
+				MaxConnections:  300,
+			},
+			{
+				Name:            "storeuser_rg1",
+				WriterHostgroup: 5,
+				ReaderHostgroup: 6,
+				MaxConnections:  300,
+				InitConnect:     "SET RESOURCE GROUP rg1;",
+			},
+		},
+	}
+
+	nodes := []consulwatch.ServiceNode{
+		{
+			NodeName: "db-a",
+			Address:  "10.0.0.1",
+			Port:     3306,
+			Metadata: consulwatch.DBServiceMetadata{
+				Cluster:           "db-store-1",
+				Weight:            100,
+				MaxConnections:    300,
+				MaxReplicationLag: 5,
+				CheckType:         "read_only",
+			},
+		},
+		{
+			NodeName: "db-b",
+			Address:  "10.0.0.2",
+			Port:     3306,
+			Metadata: consulwatch.DBServiceMetadata{
+				Cluster:           "db-store-1",
+				Weight:            120,
+				MaxConnections:    400,
+				MaxReplicationLag: 4,
+				CheckType:         "read_only",
+			},
+		},
+		{
+			NodeName: "db-c",
+			Address:  "10.0.0.3",
+			Port:     3306,
+			Metadata: consulwatch.DBServiceMetadata{
+				Cluster:         "db-store-1",
+				Weight:          80,
+				MaxConnections:  200,
+				MaintenanceMode: true,
+			},
+		},
+	}
+
+	desired, err := BuildDesiredState("db-store-1", nodes, proliferation)
+	if err != nil {
+		t.Fatalf("build desired state: %v", err)
+	}
+
+	if got, want := len(desired.Servers), 4; got != want {
+		t.Fatalf("server count mismatch: got %d want %d", got, want)
+	}
+	if got, want := len(desired.ReplicationHostgroups), 2; got != want {
+		t.Fatalf("replication hostgroup count mismatch: got %d want %d", got, want)
+	}
+	if got, want := len(desired.HostgroupAttributes), 3; got != want {
+		t.Fatalf("hostgroup attribute count mismatch: got %d want %d", got, want)
+	}
+
+	if got, want := desired.ReplicationHostgroups[0].CheckType, "read_only"; got != want {
+		t.Fatalf("check_type mismatch: got %q want %q", got, want)
+	}
+
+	foundRG1Reader := false
+	for _, row := range desired.HostgroupAttributes {
+		if row.HostgroupID == 6 && row.InitConnect.Valid && strings.Contains(row.InitConnect.String, "RESOURCE GROUP rg1") {
+			foundRG1Reader = true
+			break
+		}
+	}
+	if !foundRG1Reader {
+		t.Fatal("expected reader hostgroup attribute with init_connect for rg1 pool")
+	}
+}
+
+func TestBuildDesiredStateRejectsNoActiveNodes(t *testing.T) {
+	t.Parallel()
+
+	proliferation := config.HostgroupProliferationConfig{
+		Pools: []config.HostgroupPoolConfig{
+			{Name: "services", WriterHostgroup: 1, ReaderHostgroup: 2, MaxConnections: 100},
+		},
+	}
+	nodes := []consulwatch.ServiceNode{
+		{
+			NodeName: "db-a",
+			Address:  "10.0.0.1",
+			Port:     3306,
+			Metadata: consulwatch.DBServiceMetadata{
+				Cluster:         "db-store-1",
+				MaintenanceMode: true,
+			},
+		},
+	}
+
+	_, err := BuildDesiredState("db-store-1", nodes, proliferation)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "no active backend nodes") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
