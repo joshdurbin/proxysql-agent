@@ -50,6 +50,11 @@ type SQLConfig struct {
 	Retry            SQLRetryConfig `yaml:"retry"`
 }
 
+type MySQLSourceConfig struct {
+	DSNTemplate      string        `yaml:"dsn_template"`
+	OperationTimeout time.Duration `yaml:"operation_timeout"`
+}
+
 type HostgroupPair struct {
 	Writer int `yaml:"writer"`
 	Reader int `yaml:"reader"`
@@ -159,14 +164,15 @@ type PromotionConfig struct {
 }
 
 type Config struct {
-	Mode                Mode         `yaml:"-"`
-	ConfigPath          string       `yaml:"-"`
-	ClusterName         string       `yaml:"cluster_name"`
-	UpstreamService     string       `yaml:"upstream_service"`
-	HTTPAddr            string       `yaml:"http_addr"`
-	LogLevel            string       `yaml:"log_level"`
-	ReadinessRequireSQL bool         `yaml:"readiness_require_sql"`
-	Consul              ConsulConfig `yaml:"consul"`
+	Mode                Mode              `yaml:"-"`
+	ConfigPath          string            `yaml:"-"`
+	ClusterName         string            `yaml:"cluster_name"`
+	UpstreamService     string            `yaml:"upstream_service"`
+	HTTPAddr            string            `yaml:"http_addr"`
+	LogLevel            string            `yaml:"log_level"`
+	ReadinessRequireSQL bool              `yaml:"readiness_require_sql"`
+	Consul              ConsulConfig      `yaml:"consul"`
+	MySQLSource         MySQLSourceConfig `yaml:"mysql_source"`
 
 	SQL                    SQLConfig                    `yaml:"sql"`
 	HostgroupProliferation HostgroupProliferationConfig `yaml:"hostgroup_proliferation"`
@@ -207,6 +213,10 @@ func Default(mode Mode) Config {
 			Datacenter:   envOrDefault("PROXYSQL_AGENT_CONSUL_DATACENTER", ""),
 			WaitTime:     envDurationOrDefault("PROXYSQL_AGENT_CONSUL_WAIT_TIME", 30*time.Second),
 			ErrorBackoff: envDurationOrDefault("PROXYSQL_AGENT_CONSUL_ERROR_BACKOFF", 2*time.Second),
+		},
+		MySQLSource: MySQLSourceConfig{
+			DSNTemplate:      envOrDefault("PROXYSQL_AGENT_MYSQL_SOURCE_DSN_TEMPLATE", ""),
+			OperationTimeout: envDurationOrDefault("PROXYSQL_AGENT_MYSQL_SOURCE_OPERATION_TIMEOUT", 3*time.Second),
 		},
 		SQL: SQLConfig{
 			Enabled:          false,
@@ -414,6 +424,9 @@ func (c Config) Validate() error {
 	if err := validateConsul(c.Consul); err != nil {
 		return err
 	}
+	if err := validateMySQLSource(c.MySQLSource); err != nil {
+		return err
+	}
 
 	if err := validateSQL(c.SQL); err != nil {
 		return err
@@ -469,6 +482,10 @@ func (c Config) Redacted() map[string]any {
 			"datacenter":    c.Consul.Datacenter,
 			"wait_time":     c.Consul.WaitTime,
 			"error_backoff": c.Consul.ErrorBackoff,
+		},
+		"mysql_source": map[string]any{
+			"dsn_template":      redactDSN(c.MySQLSource.DSNTemplate),
+			"operation_timeout": c.MySQLSource.OperationTimeout,
 		},
 		"readiness_require_sql":   c.ReadinessRequireSQL,
 		"query_cache_prefix":      c.QueryCachePrefix,
@@ -539,6 +556,24 @@ func validateConsul(cfg ConsulConfig) error {
 	}
 	if cfg.ErrorBackoff <= 0 {
 		return errors.New("consul.error_backoff must be greater than zero")
+	}
+	return nil
+}
+
+func validateMySQLSource(cfg MySQLSourceConfig) error {
+	if cfg.OperationTimeout <= 0 {
+		return errors.New("mysql_source.operation_timeout must be greater than zero")
+	}
+
+	template := strings.TrimSpace(cfg.DSNTemplate)
+	if template == "" {
+		return nil
+	}
+	if !strings.Contains(template, "%s") {
+		return errors.New("mysql_source.dsn_template must include %s for host")
+	}
+	if !strings.Contains(template, "%d") {
+		return errors.New("mysql_source.dsn_template must include %d for port")
 	}
 	return nil
 }

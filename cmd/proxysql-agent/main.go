@@ -192,6 +192,12 @@ func addCommonConfigFlags(flags *pflag.FlagSet, bindings *[]flagBinding) {
 	flags.Duration("consul-error-backoff", 0, "Consul retry backoff after watch errors")
 	bind(bindings, "consul-error-backoff", "consul.error_backoff", flagDuration)
 
+	flags.String("mysql-source-dsn-template", "", "MySQL source DSN template (must include %s host and %d port)")
+	bind(bindings, "mysql-source-dsn-template", "mysql_source.dsn_template", flagString)
+
+	flags.Duration("mysql-source-operation-timeout", 0, "MySQL source operation timeout")
+	bind(bindings, "mysql-source-operation-timeout", "mysql_source.operation_timeout", flagDuration)
+
 	flags.Bool("readiness-require-sql", false, "Mark readiness unhealthy if SQL is disconnected")
 	bind(bindings, "readiness-require-sql", "readiness_require_sql", flagBool)
 

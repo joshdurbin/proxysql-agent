@@ -11,6 +11,10 @@ consul:
   wait_time: 30s
   error_backoff: 2s
 
+mysql_source:
+  dsn_template: "agent:agent@tcp(%s:%d)/mysql"
+  operation_timeout: 3s
+
 sql:
   driver: mysql
   dsn: "agent:agent@tcp(127.0.0.1:6032)/main"
