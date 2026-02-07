@@ -1,0 +1,63 @@
+version: "3.9"
+
+services:
+  consul:
+    image: hashicorp/consul:1.21
+    command: "agent -server -bootstrap -ui -client=0.0.0.0"
+    ports:
+      - "8500:8500"
+    networks:
+      - proxysql-agent-int
+
+  mysql-writer:
+    image: mysql:8.0.40
+    command: >
+      --server-id=1
+      --log-bin=mysql-bin
+      --binlog-format=ROW
+      --default-authentication-plugin=caching_sha2_password
+      --skip-name-resolve
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_DATABASE: appdb
+    ports:
+      - "33061:3306"
+    volumes:
+      - ./mysql/writer-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - proxysql-agent-int
+
+  mysql-reader:
+    image: mysql:8.0.40
+    command: >
+      --server-id=2
+      --read-only=ON
+      --super-read-only=ON
+      --default-authentication-plugin=caching_sha2_password
+      --skip-name-resolve
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_DATABASE: appdb
+    ports:
+      - "33062:3306"
+    volumes:
+      - ./mysql/reader-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - proxysql-agent-int
+
+  proxysql:
+    image: proxysql/proxysql:2.6.5
+    ports:
+      - "6032:6032"
+      - "6033:6033"
+    volumes:
+      - ./proxysql/proxysql.cnf:/etc/proxysql.cnf:ro
+    networks:
+      - proxysql-agent-int
+    depends_on:
+      - mysql-writer
+      - mysql-reader
+
+networks:
+  proxysql-agent-int:
+    driver: bridge
