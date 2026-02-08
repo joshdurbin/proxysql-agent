@@ -368,9 +368,9 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 		go watcher.WatchKVPrefix(ctx, cfg.QueryCachePrefix, consulwatch.WatchConfig{}, kvChanges)
 
 		go func() {
-			var serverReconcileTicker *time.Ticker
-			var serverReconcileCh <-chan time.Time
-			if serverReconciler != nil {
+			var fullReconcileTicker *time.Ticker
+			var fullReconcileCh <-chan time.Time
+			if serverReconciler != nil || userReconciler != nil || queryRulesReconciler != nil {
 				interval := cfg.SyncIntervals.FullReconcile
 				if interval <= 0 {
 					interval = cfg.SyncIntervals.ServiceWatchFallback
@@ -378,9 +378,9 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 				if interval <= 0 {
 					interval = 30 * time.Second
 				}
-				serverReconcileTicker = time.NewTicker(interval)
-				serverReconcileCh = serverReconcileTicker.C
-				defer serverReconcileTicker.Stop()
+				fullReconcileTicker = time.NewTicker(interval)
+				fullReconcileCh = fullReconcileTicker.C
+				defer fullReconcileTicker.Stop()
 			}
 
 			var userSyncTicker *time.Ticker
@@ -394,9 +394,16 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 			latestServiceNodes := make([]consulwatch.ServiceNode, 0)
 			latestMySQLNodes := make([]mysqlsource.Node, 0)
 			latestPeerNodes := make([]consulwatch.AgentServiceNode, 0)
+			latestKVPairs := make([]consulwatch.KVPair, 0)
 			activePeerCount := 1
+			serviceBootstrapped := false
+			kvBootstrapped := false
 			runServerReconcile := func(trigger string) {
 				if serverReconciler == nil {
+					return
+				}
+				if !serviceBootstrapped {
+					consulLogger.Debug().Str("trigger", trigger).Msg("skipping server reconcile: service snapshot not initialized")
 					return
 				}
 				started := time.Now()
@@ -416,6 +423,10 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 			}
 			runUserSync := func(trigger string) {
 				if userReconciler == nil {
+					return
+				}
+				if !serviceBootstrapped {
+					consulLogger.Debug().Str("trigger", trigger).Msg("skipping user reconcile: service snapshot not initialized")
 					return
 				}
 				if len(latestMySQLNodes) == 0 {
@@ -440,6 +451,41 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 					Int("deletes", summary.Deletes).
 					Msg("user reconcile completed")
 			}
+			runQueryRuleReconcile := func(trigger string) {
+				if queryRulesReconciler == nil {
+					return
+				}
+				if !kvBootstrapped {
+					consulLogger.Debug().Str("trigger", trigger).Msg("skipping query rule reconcile: kv snapshot not initialized")
+					return
+				}
+
+				started := time.Now()
+				desired, err := queryrulesreconcile.ParseKVPolicies(cfg.QueryCachePrefix, cfg.ClusterName, latestKVPairs)
+				if err != nil {
+					metrics.ObserveReconcile("query_rules", time.Since(started), false)
+					consulLogger.Error().Err(err).Str("trigger", trigger).Msg("failed to parse query rule policies from consul kv payload")
+					return
+				}
+				summary, err := queryRulesReconciler.Reconcile(ctx, desired)
+				if err != nil {
+					metrics.ObserveReconcile("query_rules", time.Since(started), false)
+					consulLogger.Error().Err(err).Str("trigger", trigger).Msg("query rule reconcile failed")
+					return
+				}
+				metrics.ObserveReconcile("query_rules", time.Since(started), true)
+				provider.RecordReconcileSuccess(time.Now().UTC())
+				consulLogger.Info().
+					Str("trigger", trigger).
+					Int("upserts", summary.Upserts).
+					Int("deletes", summary.Deletes).
+					Msg("query rule reconcile completed")
+			}
+			runFullReconcile := func(trigger string) {
+				runServerReconcile(trigger + ":servers")
+				runUserSync(trigger + ":users")
+				runQueryRuleReconcile(trigger + ":query-rules")
+			}
 
 			topologyBootstrapped := false
 			for {
@@ -450,6 +496,7 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 					metrics.IncWatchEvent("service")
 					latestServiceNodes = append([]consulwatch.ServiceNode(nil), change.Nodes...)
 					latestMySQLNodes = consulNodesToMySQLSource(change.Nodes)
+					serviceBootstrapped = true
 
 					eventLogger := consulLogger.With().
 						Str("watch", "service").
@@ -506,40 +553,21 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 						consulLogger.Warn().Strs("issues", change.MetadataIssues).Msg("peer service metadata validation issues")
 					}
 					runServerReconcile("peer-service-change")
-				case <-serverReconcileCh:
-					runServerReconcile("interval")
+				case <-fullReconcileCh:
+					runFullReconcile("full-interval")
 				case <-userSyncCh:
-					runUserSync("interval")
+					runUserSync("user-interval")
 				case change := <-kvChanges:
 					metrics.IncWatchEvent("kv")
+					latestKVPairs = append([]consulwatch.KVPair(nil), change.Pairs...)
+					kvBootstrapped = true
 					consulLogger.Info().
 						Str("watch", "kv").
 						Str("prefix", change.Prefix).
 						Uint64("index", change.Index).
 						Int("pair_count", len(change.Pairs)).
 						Msg("received kv change event")
-
-					if queryRulesReconciler != nil {
-						started := time.Now()
-						desired, err := queryrulesreconcile.ParseKVPolicies(change.Prefix, cfg.ClusterName, change.Pairs)
-						if err != nil {
-							metrics.ObserveReconcile("query_rules", time.Since(started), false)
-							consulLogger.Error().Err(err).Msg("failed to parse query rule policies from consul kv payload")
-							continue
-						}
-						summary, err := queryRulesReconciler.Reconcile(ctx, desired)
-						if err != nil {
-							metrics.ObserveReconcile("query_rules", time.Since(started), false)
-							consulLogger.Error().Err(err).Msg("query rule reconcile failed")
-							continue
-						}
-						metrics.ObserveReconcile("query_rules", time.Since(started), true)
-						provider.RecordReconcileSuccess(time.Now().UTC())
-						consulLogger.Info().
-							Int("upserts", summary.Upserts).
-							Int("deletes", summary.Deletes).
-							Msg("query rule reconcile completed")
-					}
+					runQueryRuleReconcile("kv-change")
 				}
 			}
 		}()

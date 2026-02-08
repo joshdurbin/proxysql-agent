@@ -80,6 +80,14 @@ flowchart LR
 - Generates deterministic managed `rule_id` values.
 - Reconciles only agent-managed query rules (using managed comment prefix).
 
+### Drift Correction
+
+- A periodic full reconcile tick (`sync_intervals.full_reconcile`) re-applies all agent-managed state:
+  - `mysql_servers`, `mysql_replication_hostgroups`, `mysql_hostgroup_attributes`
+  - `mysql_users`
+  - `mysql_query_rules`
+- This repairs manual/operator edits made directly in ProxySQL runtime/memory tables.
+
 ## Health and Metrics
 
 Health endpoints:
