@@ -98,9 +98,21 @@ func TestBuildDesiredState(t *testing.T) {
 	}
 
 	maintenanceRows := 0
+	lagByHost := map[string]int32{
+		"10.0.0.1": 5,
+		"10.0.0.2": 4,
+		"10.0.0.3": 0,
+	}
 	for _, row := range desired.Servers {
 		if row.Hostname == "10.0.0.3" && row.Status == "OFFLINE_SOFT" {
 			maintenanceRows++
+		}
+		expectedLag, ok := lagByHost[row.Hostname]
+		if !ok {
+			t.Fatalf("unexpected server row hostname: %s", row.Hostname)
+		}
+		if row.MaxReplicationLag != expectedLag {
+			t.Fatalf("max_replication_lag mismatch for %s: got %d want %d", row.Hostname, row.MaxReplicationLag, expectedLag)
 		}
 	}
 	if maintenanceRows != 2 {

@@ -130,6 +130,13 @@ Key sections:
 - `promote`
 - `health`
 
+Upstream DB Consul service metadata contract (required):
+
+- `cluster`
+- `weight`
+- `max_connections`
+- `max_replication_lag` (mapped to `mysql_servers.max_replication_lag`)
+
 `mysql_source` supports either:
 - `username` + `password` (+ optional `database`, default `mysql`)
 - or `dsn_template` for advanced DSN control
