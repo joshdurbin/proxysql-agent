@@ -44,10 +44,7 @@ Run scenarios via `scripts/integration/run-scenarios.sh` after starting the stac
 ## Agent Example Command
 
 ```bash
-./proxysql-agent agent \
-  --config configs/example-agent.yaml \
-  --proxysql-admin-dsn "admin:admin@tcp(127.0.0.1:6032)/main" \
-  --consul-enabled \
-  --consul-http-addr "127.0.0.1:8500" \
-  --mysql-source-dsn-template "agent:agentpass@tcp(%s:%d)/mysql"
+./proxysql-agent agent --config configs/example-agent.yaml
 ```
+
+The integration-specific DSNs, Consul endpoint/token, and reconcile policy are expected in `configs/example-agent.yaml` (or via `PROXYSQL_AGENT_*` env vars).

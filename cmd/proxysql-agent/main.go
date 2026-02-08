@@ -14,24 +14,8 @@ import (
 	"github.com/joshdurbin/proxysql-agent/internal/logging"
 	"github.com/joshdurbin/proxysql-agent/internal/modes"
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 )
-
-type flagType string
-
-const (
-	flagString   flagType = "string"
-	flagBool     flagType = "bool"
-	flagInt      flagType = "int"
-	flagDuration flagType = "duration"
-)
-
-type flagBinding struct {
-	name     string
-	key      string
-	typeName flagType
-}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -64,13 +48,11 @@ func newRootCommand(ctx context.Context) *cobra.Command {
 }
 
 func newModeCommand(ctx context.Context, mode config.Mode, configPath *string) *cobra.Command {
-	bindings := make([]flagBinding, 0, 32)
-
 	cmd := &cobra.Command{
 		Use:   string(mode),
 		Short: fmt.Sprintf("Run %s mode", mode),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := loadConfigForCommand(cmd, mode, strings.TrimSpace(*configPath), bindings)
+			cfg, err := loadConfigForCommand(mode, strings.TrimSpace(*configPath))
 			if err != nil {
 				return err
 			}
@@ -92,12 +74,10 @@ func newModeCommand(ctx context.Context, mode config.Mode, configPath *string) *
 		},
 	}
 
-	addCommonConfigFlags(cmd.Flags(), &bindings)
 	return cmd
 }
 
 func newValidateConfigCommand(configPath *string) *cobra.Command {
-	bindings := make([]flagBinding, 0, 32)
 	var modeRaw string
 
 	cmd := &cobra.Command{
@@ -109,7 +89,7 @@ func newValidateConfigCommand(configPath *string) *cobra.Command {
 				return err
 			}
 
-			cfg, err := loadConfigForCommand(cmd, mode, strings.TrimSpace(*configPath), bindings)
+			cfg, err := loadConfigForCommand(mode, strings.TrimSpace(*configPath))
 			if err != nil {
 				return err
 			}
@@ -126,12 +106,10 @@ func newValidateConfigCommand(configPath *string) *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&modeRaw, "mode", string(config.ModeAgent), "mode to validate: agent or stats")
-	addCommonConfigFlags(cmd.Flags(), &bindings)
 	return cmd
 }
 
 func newDryRunCommand(configPath *string) *cobra.Command {
-	bindings := make([]flagBinding, 0, 32)
 	var modeRaw string
 
 	cmd := &cobra.Command{
@@ -143,7 +121,7 @@ func newDryRunCommand(configPath *string) *cobra.Command {
 				return err
 			}
 
-			cfg, err := loadConfigForCommand(cmd, mode, strings.TrimSpace(*configPath), bindings)
+			cfg, err := loadConfigForCommand(mode, strings.TrimSpace(*configPath))
 			if err != nil {
 				return err
 			}
@@ -158,7 +136,6 @@ func newDryRunCommand(configPath *string) *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&modeRaw, "mode", string(config.ModeAgent), "mode to dry-run: agent or stats")
-	addCommonConfigFlags(cmd.Flags(), &bindings)
 	return cmd
 }
 
@@ -196,139 +173,7 @@ func newSampleConfigCommand() *cobra.Command {
 	return cmd
 }
 
-func addCommonConfigFlags(flags *pflag.FlagSet, bindings *[]flagBinding) {
-	flags.String("cluster-name", "", "Cluster name (for example db-store-1)")
-	bind(bindings, "cluster-name", "cluster_name", flagString)
-
-	flags.String("upstream-service", "", "Consul upstream service to monitor")
-	bind(bindings, "upstream-service", "upstream_service", flagString)
-
-	flags.String("http-addr", "", "HTTP bind address for health/readiness endpoints")
-	bind(bindings, "http-addr", "http_addr", flagString)
-
-	flags.String("log-level", "", "Log level (debug, info, warn, error)")
-	bind(bindings, "log-level", "log_level", flagString)
-
-	flags.Bool("consul-enabled", false, "Enable Consul watchers")
-	bind(bindings, "consul-enabled", "consul.enabled", flagBool)
-
-	flags.String("consul-http-addr", "", "Consul HTTP address (host:port)")
-	bind(bindings, "consul-http-addr", "consul.address", flagString)
-
-	flags.String("consul-token", "", "Consul ACL token")
-	bind(bindings, "consul-token", "consul.token", flagString)
-
-	flags.String("consul-datacenter", "", "Consul datacenter")
-	bind(bindings, "consul-datacenter", "consul.datacenter", flagString)
-
-	flags.String("consul-agent-service-name", "", "Consul service name for proxysql-agent self registration")
-	bind(bindings, "consul-agent-service-name", "consul.agent_service_name", flagString)
-
-	flags.String("consul-agent-peer-service", "", "Consul service name to watch for proxysql-agent peers")
-	bind(bindings, "consul-agent-peer-service", "consul.agent_peer_service", flagString)
-
-	flags.String("consul-agent-service-id", "", "Consul service ID for proxysql-agent self registration")
-	bind(bindings, "consul-agent-service-id", "consul.agent_service_id", flagString)
-
-	flags.String("consul-agent-service-address", "", "Consul service address for proxysql-agent self registration")
-	bind(bindings, "consul-agent-service-address", "consul.agent_service_address", flagString)
-
-	flags.Int("consul-agent-service-port", 0, "Consul service port for proxysql-agent self registration (0 uses http_addr port)")
-	bind(bindings, "consul-agent-service-port", "consul.agent_service_port", flagInt)
-
-	flags.String("consul-agent-service-check-path", "", "HTTP path for Consul health check registration")
-	bind(bindings, "consul-agent-service-check-path", "consul.agent_service_check_path", flagString)
-
-	flags.String("consul-agent-prometheus-path", "", "HTTP path exposed for Prometheus scraping tags")
-	bind(bindings, "consul-agent-prometheus-path", "consul.agent_prometheus_path", flagString)
-
-	flags.Duration("consul-wait-time", 0, "Consul blocking query wait time")
-	bind(bindings, "consul-wait-time", "consul.wait_time", flagDuration)
-
-	flags.Duration("consul-error-backoff", 0, "Consul retry backoff after watch errors")
-	bind(bindings, "consul-error-backoff", "consul.error_backoff", flagDuration)
-
-	flags.Duration("consul-agent-check-interval", 0, "Consul health check interval for proxysql-agent service registration")
-	bind(bindings, "consul-agent-check-interval", "consul.agent_check_interval", flagDuration)
-
-	flags.Duration("consul-agent-check-timeout", 0, "Consul health check timeout for proxysql-agent service registration")
-	bind(bindings, "consul-agent-check-timeout", "consul.agent_check_timeout", flagDuration)
-
-	flags.Duration("consul-agent-deregister-after", 0, "Consul deregistration timeout for proxysql-agent service registration")
-	bind(bindings, "consul-agent-deregister-after", "consul.agent_deregister_after", flagDuration)
-
-	flags.String("mysql-source-dsn-template", "", "MySQL source DSN template (must include %s host and %d port)")
-	bind(bindings, "mysql-source-dsn-template", "mysql_source.dsn_template", flagString)
-
-	flags.Duration("mysql-source-operation-timeout", 0, "MySQL source operation timeout")
-	bind(bindings, "mysql-source-operation-timeout", "mysql_source.operation_timeout", flagDuration)
-
-	flags.Bool("readiness-require-sql", false, "Mark readiness unhealthy if SQL is disconnected")
-	bind(bindings, "readiness-require-sql", "readiness_require_sql", flagBool)
-
-	flags.Bool("dry-run-enabled", false, "Enable dry-run behavior")
-	bind(bindings, "dry-run-enabled", "dry_run", flagBool)
-
-	flags.String("query-cache-prefix", "", "Consul KV prefix for query cache policy")
-	bind(bindings, "query-cache-prefix", "query_cache_prefix", flagString)
-
-	flags.Bool("promote-save-to-disk", false, "Save ProxySQL config to disk after successful apply")
-	bind(bindings, "promote-save-to-disk", "promote.save_to_disk", flagBool)
-
-	flags.String("proxysql-admin-dsn", "", "ProxySQL admin DSN")
-	bind(bindings, "proxysql-admin-dsn", "sql.dsn", flagString)
-
-	flags.String("sql-driver", "", "SQL driver")
-	bind(bindings, "sql-driver", "sql.driver", flagString)
-
-	flags.Int("sql-max-open-conns", 0, "SQL max open connections")
-	bind(bindings, "sql-max-open-conns", "sql.max_open_conns", flagInt)
-
-	flags.Int("sql-max-idle-conns", 0, "SQL max idle connections")
-	bind(bindings, "sql-max-idle-conns", "sql.max_idle_conns", flagInt)
-
-	flags.Duration("sql-conn-max-lifetime", 0, "SQL connection max lifetime")
-	bind(bindings, "sql-conn-max-lifetime", "sql.conn_max_lifetime", flagDuration)
-
-	flags.Duration("sql-operation-timeout", 0, "SQL operation timeout")
-	bind(bindings, "sql-operation-timeout", "sql.operation_timeout", flagDuration)
-
-	flags.Int("sql-max-retries", 0, "SQL retries per operation")
-	bind(bindings, "sql-max-retries", "resilience.proxysql.max_retries", flagInt)
-
-	flags.Duration("sql-initial-backoff", 0, "SQL initial retry backoff")
-	bind(bindings, "sql-initial-backoff", "resilience.proxysql.initial_backoff", flagDuration)
-
-	flags.Duration("sql-max-backoff", 0, "SQL max retry backoff")
-	bind(bindings, "sql-max-backoff", "resilience.proxysql.max_backoff", flagDuration)
-
-	flags.Duration("sql-jitter", 0, "SQL retry jitter")
-	bind(bindings, "sql-jitter", "resilience.proxysql.jitter", flagDuration)
-
-	flags.Duration("sql-ping-interval", 0, "SQL background ping interval")
-	bind(bindings, "sql-ping-interval", "resilience.proxysql.ping_interval", flagDuration)
-
-	flags.Duration("user-retention-ttl", 0, "User retention ttl")
-	bind(bindings, "user-retention-ttl", "user_sync.retention_ttl", flagDuration)
-
-	flags.String("user-state-db-path", "", "Path to user retention sqlite db")
-	bind(bindings, "user-state-db-path", "user_sync.state_db_path", flagString)
-
-	flags.Bool("user-writer-priority", false, "Prefer active writer for user source")
-	bind(bindings, "user-writer-priority", "user_sync.writer_priority", flagBool)
-
-	flags.Duration("server-disappearance-ttl", 0, "Grace period before deleting disappeared mysql_servers entries")
-	bind(bindings, "server-disappearance-ttl", "server_sync.disappearance_ttl", flagDuration)
-
-	flags.Duration("health-config-staleness-threshold", 0, "Config staleness threshold for health checks")
-	bind(bindings, "health-config-staleness-threshold", "health.config_staleness_threshold", flagDuration)
-}
-
-func bind(bindings *[]flagBinding, name, key string, kind flagType) {
-	*bindings = append(*bindings, flagBinding{name: name, key: key, typeName: kind})
-}
-
-func loadConfigForCommand(cmd *cobra.Command, mode config.Mode, configPath string, bindings []flagBinding) (config.Config, error) {
+func loadConfigForCommand(mode config.Mode, configPath string) (config.Config, error) {
 	vp := viper.New()
 	vp.SetEnvPrefix("PROXYSQL_AGENT")
 	vp.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
@@ -341,58 +186,9 @@ func loadConfigForCommand(cmd *cobra.Command, mode config.Mode, configPath strin
 		}
 	}
 
-	if err := applyChangedFlags(cmd, vp, bindings); err != nil {
-		return config.Config{}, err
-	}
-
 	cfg, err := config.Load(mode, configPath, vp)
 	if err != nil {
 		return config.Config{}, err
 	}
 	return cfg, nil
-}
-
-func applyChangedFlags(cmd *cobra.Command, vp *viper.Viper, bindings []flagBinding) error {
-	for _, binding := range bindings {
-		flag := cmd.Flags().Lookup(binding.name)
-		if flag == nil {
-			flag = cmd.InheritedFlags().Lookup(binding.name)
-		}
-		if flag == nil {
-			return fmt.Errorf("missing expected flag %q", binding.name)
-		}
-		if !flag.Changed {
-			continue
-		}
-
-		switch binding.typeName {
-		case flagString:
-			value, err := cmd.Flags().GetString(binding.name)
-			if err != nil {
-				return err
-			}
-			vp.Set(binding.key, value)
-		case flagBool:
-			value, err := cmd.Flags().GetBool(binding.name)
-			if err != nil {
-				return err
-			}
-			vp.Set(binding.key, value)
-		case flagInt:
-			value, err := cmd.Flags().GetInt(binding.name)
-			if err != nil {
-				return err
-			}
-			vp.Set(binding.key, value)
-		case flagDuration:
-			value, err := cmd.Flags().GetDuration(binding.name)
-			if err != nil {
-				return err
-			}
-			vp.Set(binding.key, value)
-		default:
-			return errors.New("unknown flag binding type")
-		}
-	}
-	return nil
 }

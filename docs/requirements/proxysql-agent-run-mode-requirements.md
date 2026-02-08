@@ -139,10 +139,8 @@ Initial recommendation:
 
 ## 6. Configuration Contract (Proposed)
 Required runtime inputs:
-- `--upstream-service`: Consul service name for DB nodes.
-- `--proxysql-admin-dsn`: ProxySQL admin DSN (6032 interface).
-- `--consul-http-addr` and auth settings.
-- `--mysql-source-dsn-template` or credentials source for upstream DB user-sync reads.
+- `--config`: path to the primary YAML configuration file.
+- Optional `PROXYSQL_AGENT_*` environment overrides for immutable runtime environments (for example secrets injection), but not as the normal tuning surface.
 
 Policy config (file or env):
 - `cluster_name`
