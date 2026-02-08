@@ -35,6 +35,12 @@ type Config struct {
 	ConnMaxLifetime  time.Duration
 	OperationTimeout time.Duration
 	Retry            RetryConfig
+	Observer         Observer
+}
+
+type Observer interface {
+	ObserveSQLOperation(operation string, duration time.Duration, success bool)
+	SetSQLConnectionStatus(connected bool)
 }
 
 // Service defines the SQL client contract used by runtime composition and reconciler layers.
@@ -218,6 +224,12 @@ func (c *Client) supervise(ctx context.Context) {
 }
 
 func (c *Client) connectOnce(ctx context.Context) error {
+	started := time.Now()
+	success := false
+	defer func() {
+		c.observeOperation("connect", time.Since(started), success)
+	}()
+
 	db, err := sql.Open(c.cfg.Driver, c.cfg.DSN)
 	if err != nil {
 		return err
@@ -240,15 +252,23 @@ func (c *Client) connectOnce(ctx context.Context) error {
 	c.db = db
 	c.connected.Store(true)
 	c.mu.Unlock()
+	c.setConnectionStatus(true)
 
 	if previous != nil {
 		_ = previous.Close()
 	}
 
+	success = true
 	return nil
 }
 
 func (c *Client) ping(ctx context.Context) error {
+	started := time.Now()
+	success := false
+	defer func() {
+		c.observeOperation("ping", time.Since(started), success)
+	}()
+
 	db, err := c.getDB()
 	if err != nil {
 		return err
@@ -256,7 +276,11 @@ func (c *Client) ping(ctx context.Context) error {
 
 	pingCtx, cancel := context.WithTimeout(ctx, c.cfg.OperationTimeout)
 	defer cancel()
-	return db.PingContext(pingCtx)
+	err = db.PingContext(pingCtx)
+	if err == nil {
+		success = true
+	}
+	return err
 }
 
 func (c *Client) getDB() (*sql.DB, error) {
@@ -283,6 +307,12 @@ func (c *Client) ensureDB(ctx context.Context) (*sql.DB, error) {
 }
 
 func (c *Client) withRetry(ctx context.Context, operation string, fn func(context.Context, *sql.DB) error) error {
+	started := time.Now()
+	success := false
+	defer func() {
+		c.observeOperation(operation, time.Since(started), success)
+	}()
+
 	attempts := c.cfg.Retry.MaxRetries + 1
 	backoff := c.cfg.Retry.InitialBackoff
 	var lastErr error
@@ -294,6 +324,7 @@ func (c *Client) withRetry(ctx context.Context, operation string, fn func(contex
 		} else {
 			opErr := fn(ctx, db)
 			if opErr == nil {
+				success = true
 				return nil
 			}
 
@@ -335,6 +366,7 @@ func (c *Client) withRetry(ctx context.Context, operation string, fn func(contex
 func (c *Client) markDisconnected(reason error) {
 	if c.connected.Swap(false) {
 		c.logger.Warn().Err(reason).Msg("sql connection marked disconnected")
+		c.setConnectionStatus(false)
 	}
 	if err := c.closeDB(); err != nil {
 		c.logger.Warn().Err(err).Msg("sql close after disconnect failed")
@@ -347,6 +379,7 @@ func (c *Client) closeDB() error {
 	c.db = nil
 	c.connected.Store(false)
 	c.mu.Unlock()
+	c.setConnectionStatus(false)
 
 	if db != nil {
 		return db.Close()
@@ -360,6 +393,20 @@ func (c *Client) withJitter(duration time.Duration) time.Duration {
 	}
 	jitterNs := c.rand.Int63n(c.cfg.Retry.Jitter.Nanoseconds() + 1)
 	return duration + time.Duration(jitterNs)
+}
+
+func (c *Client) observeOperation(operation string, duration time.Duration, success bool) {
+	if c.cfg.Observer == nil {
+		return
+	}
+	c.cfg.Observer.ObserveSQLOperation(operation, duration, success)
+}
+
+func (c *Client) setConnectionStatus(connected bool) {
+	if c.cfg.Observer == nil {
+		return
+	}
+	c.cfg.Observer.SetSQLConnectionStatus(connected)
 }
 
 func nextBackoff(current, max time.Duration) time.Duration {

@@ -20,7 +20,7 @@ type sqlDependencies struct {
 
 func buildSQLDependencies(cfg config.Config, logger zerolog.Logger, metrics *agentmetrics.Collector) (*sqlDependencies, error) {
 	injector := do.New()
-	sqlCfg := buildSQLClientConfig(cfg)
+	sqlCfg := buildSQLClientConfig(cfg, metrics)
 	promotionCfg := buildPromotionConfig(cfg)
 	sqlLogger := logger.With().Str("component", "sqlclient").Logger()
 	promotionLogger := logger.With().Str("component", "promotion").Logger()
@@ -69,7 +69,7 @@ func buildSQLDependencies(cfg config.Config, logger zerolog.Logger, metrics *age
 	}, nil
 }
 
-func buildSQLClientConfig(cfg config.Config) sqlclient.Config {
+func buildSQLClientConfig(cfg config.Config, observer sqlclient.Observer) sqlclient.Config {
 	return sqlclient.Config{
 		Driver:           cfg.SQL.Driver,
 		DSN:              cfg.SQL.DSN,
@@ -77,6 +77,7 @@ func buildSQLClientConfig(cfg config.Config) sqlclient.Config {
 		MaxIdleConns:     cfg.SQL.MaxIdleConns,
 		ConnMaxLifetime:  cfg.SQL.ConnMaxLifetime,
 		OperationTimeout: cfg.SQL.OperationTimeout,
+		Observer:         observer,
 		Retry: sqlclient.RetryConfig{
 			MaxRetries:     cfg.SQL.Retry.MaxRetries,
 			InitialBackoff: cfg.SQL.Retry.InitialBackoff,

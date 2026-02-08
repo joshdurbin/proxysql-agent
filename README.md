@@ -100,6 +100,13 @@ Metrics endpoint:
 
 - `GET /metrics` (Prometheus format)
 
+Telemetry includes:
+
+- known object count gauges (`db_nodes`, `query_rules_desired`, `users_source`, `peers_active`, etc.)
+- reconcile and SQL operation latency histograms
+- health/readiness/sql-connected status gauges
+- process and Go runtime stats via default Prometheus collectors
+
 Health includes:
 
 - SQL connectivity state
