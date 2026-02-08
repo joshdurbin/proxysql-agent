@@ -23,6 +23,10 @@ type PromotionApplier interface {
 	Apply(ctx context.Context, plan promotion.Plan) error
 }
 
+type DryRunApplier interface {
+	IsDryRun() bool
+}
+
 type RetentionStore interface {
 	TouchUsers(ctx context.Context, cluster string, usernames []string, seenAt time.Time) error
 	EnsureUsers(ctx context.Context, cluster string, usernames []string, seenAt time.Time) error
@@ -197,6 +201,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, nodes []mysqlsource.Node) (S
 
 	if err := r.promoter.Apply(ctx, plan); err != nil {
 		return Summary{}, fmt.Errorf("apply user reconcile plan: %w", err)
+	}
+
+	if dryRunAware, ok := r.promoter.(DryRunApplier); ok && dryRunAware.IsDryRun() {
+		r.logger.Info().
+			Int("delete_candidates", len(deleteCandidates)).
+			Msg("dry-run enabled; skipping retention-store removal for deleted users")
+		return summary, nil
 	}
 
 	if err := r.store.RemoveUsers(ctx, r.policy.ClusterName, deleteCandidates); err != nil {

@@ -231,6 +231,9 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 		queryProbeResults:            make(map[string]queryProbeResult),
 		metrics:                      metrics,
 	}
+	if cfg.DryRun {
+		logger.Warn().Msg("dry_run=true: ProxySQL apply operations will be planned and logged but not written")
+	}
 	metrics.SetUptime(string(cfg.Mode), time.Since(provider.started))
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)

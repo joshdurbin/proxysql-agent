@@ -91,6 +91,7 @@ func buildSQLClientConfig(cfg config.Config, observer sqlclient.Observer) sqlcli
 func buildPromotionConfig(cfg config.Config) promotion.Config {
 	promotionCfg := promotion.DefaultConfig()
 	promotionCfg.SaveToDisk = cfg.Promote.SaveToDisk
+	promotionCfg.DryRun = cfg.DryRun
 	promotionCfg.Modules[promotion.ModuleMySQLServers] = promotion.ModulePolicy{
 		Enabled:       cfg.Promote.Modules.MySQLServers.Enabled,
 		LoadToRuntime: cfg.Promote.Modules.MySQLServers.LoadToRuntime,

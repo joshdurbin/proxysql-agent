@@ -50,6 +50,7 @@ func TestBuildPromotionConfig(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.Default(config.ModeAgent)
+	cfg.DryRun = true
 	cfg.Promote.SaveToDisk = true
 	cfg.Promote.Modules.MySQLUsers = config.PromotionModuleConfig{
 		Enabled:       true,
@@ -59,6 +60,9 @@ func TestBuildPromotionConfig(t *testing.T) {
 
 	got := buildPromotionConfig(cfg)
 
+	if !got.DryRun {
+		t.Fatal("expected dry-run enabled")
+	}
 	if !got.SaveToDisk {
 		t.Fatal("expected global save-to-disk enabled")
 	}

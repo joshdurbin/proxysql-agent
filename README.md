@@ -134,6 +134,10 @@ Key sections:
 - `username` + `password` (+ optional `database`, default `mysql`)
 - or `dsn_template` for advanced DSN control
 
+`dry_run: true` enables no-op rollout mode:
+- reconciler plans are logged
+- no writes are made to ProxySQL admin tables/runtime
+
 ## Quick Start
 
 Build:

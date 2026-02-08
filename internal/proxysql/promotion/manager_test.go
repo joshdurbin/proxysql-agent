@@ -43,6 +43,26 @@ type fakeStore struct {
 	repository.Store
 }
 
+type fakeObserver struct {
+	calls []struct {
+		module  string
+		action  string
+		success bool
+	}
+}
+
+func (f *fakeObserver) ObservePromotion(module, action string, success bool) {
+	f.calls = append(f.calls, struct {
+		module  string
+		action  string
+		success bool
+	}{
+		module:  module,
+		action:  action,
+		success: success,
+	})
+}
+
 func TestApply_DefaultPolicyLoadsRuntime(t *testing.T) {
 	t.Parallel()
 
@@ -211,5 +231,46 @@ func TestApply_PropagatesTxError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "tx failed") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestApply_DryRunSkipsWritesAndEmitsDryRunObservation(t *testing.T) {
+	t.Parallel()
+
+	cfg := DefaultConfig()
+	cfg.DryRun = true
+
+	runner := &fakeRunner{}
+	observer := &fakeObserver{}
+	manager, err := NewManager(runner, cfg, zerolog.Nop(), observer)
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+
+	called := false
+	plan := NewPlan()
+	plan.Add(ModuleMySQLUsers, "upsert-users", func(context.Context, repository.Store) error {
+		called = true
+		return nil
+	})
+
+	if err := manager.Apply(context.Background(), plan); err != nil {
+		t.Fatalf("apply failed: %v", err)
+	}
+
+	if called {
+		t.Fatal("operation should not execute in dry-run mode")
+	}
+	if len(runner.txCalls) != 0 {
+		t.Fatalf("expected no tx calls in dry-run mode, got %d", len(runner.txCalls))
+	}
+	if len(runner.execCalls) != 0 {
+		t.Fatalf("expected no exec calls in dry-run mode, got %d", len(runner.execCalls))
+	}
+	if len(observer.calls) != 1 {
+		t.Fatalf("expected one observer call, got %d", len(observer.calls))
+	}
+	if got, want := observer.calls[0].action, "dry_run"; got != want {
+		t.Fatalf("unexpected observer action: got %q want %q", got, want)
 	}
 }

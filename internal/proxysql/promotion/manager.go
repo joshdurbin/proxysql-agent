@@ -28,6 +28,7 @@ type ModulePolicy struct {
 
 type Config struct {
 	SaveToDisk bool
+	DryRun     bool
 	Modules    map[Module]ModulePolicy
 }
 
@@ -125,6 +126,13 @@ func NewManager(runner TxRunner, cfg Config, logger zerolog.Logger, observers ..
 	return &Manager{runner: runner, cfg: cfg, logger: logger, obs: observer}, nil
 }
 
+func (m *Manager) IsDryRun() bool {
+	if m == nil {
+		return false
+	}
+	return m.cfg.DryRun
+}
+
 func (m *Manager) Apply(ctx context.Context, plan Plan) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -140,6 +148,39 @@ func (m *Manager) Apply(ctx context.Context, plan Plan) error {
 	}
 
 	orderedModules := resolveOrder(plan.Order, firstSeenOrder)
+
+	if m.cfg.DryRun {
+		m.logger.Warn().
+			Int("operation_count", len(plan.Operations)).
+			Int("module_count", len(orderedModules)).
+			Msg("promotion dry-run enabled; planned changes will not be written to ProxySQL")
+		for _, module := range orderedModules {
+			ops := opsByModule[module]
+			if len(ops) == 0 {
+				continue
+			}
+
+			policy := m.cfg.ModulePolicy(module)
+			if !policy.Enabled {
+				m.logger.Info().Str("module", string(module)).Msg("dry-run: skipping disabled promotion module")
+				continue
+			}
+
+			opNames := make([]string, 0, len(ops))
+			for _, op := range ops {
+				opNames = append(opNames, op.Name)
+			}
+			m.logger.Info().
+				Str("module", string(module)).
+				Int("operation_count", len(ops)).
+				Bool("load_to_runtime", policy.LoadToRuntime).
+				Bool("save_to_disk", policy.SaveToDisk || m.cfg.SaveToDisk).
+				Strs("operations", opNames).
+				Msg("dry-run planned promotion module operations")
+			m.observe(module, "dry_run", true)
+		}
+		return nil
+	}
 
 	for _, module := range orderedModules {
 		ops := opsByModule[module]
