@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/promotion"
+	"github.com/joshdurbin/proxysql-agent/internal/proxysql/repository"
 	proxysqlsqlc "github.com/joshdurbin/proxysql-agent/internal/proxysql/sqlc"
 )
 
@@ -50,7 +51,7 @@ func BuildPlan(current CurrentState, desired DesiredState) (promotion.Plan, Summ
 			continue
 		}
 		row := desiredRule
-		plan.Add(promotion.ModuleMySQLQueryRules, fmt.Sprintf("upsert-main-mysql-query-rule-%d", id), func(ctx context.Context, q proxysqlsqlc.Querier) error {
+		plan.Add(promotion.ModuleMySQLQueryRules, fmt.Sprintf("upsert-main-mysql-query-rule-%d", id), func(ctx context.Context, q repository.Store) error {
 			return q.UpsertMainMySQLQueryRule(ctx, row)
 		})
 		summary.Upserts++
@@ -67,7 +68,7 @@ func BuildPlan(current CurrentState, desired DesiredState) (promotion.Plan, Summ
 			continue
 		}
 		deleteID := id
-		plan.Add(promotion.ModuleMySQLQueryRules, fmt.Sprintf("delete-main-mysql-query-rule-%d", id), func(ctx context.Context, q proxysqlsqlc.Querier) error {
+		plan.Add(promotion.ModuleMySQLQueryRules, fmt.Sprintf("delete-main-mysql-query-rule-%d", id), func(ctx context.Context, q repository.Store) error {
 			return q.DeleteMainMySQLQueryRule(ctx, deleteID)
 		})
 		summary.Deletes++

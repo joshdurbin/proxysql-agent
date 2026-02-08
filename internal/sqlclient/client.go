@@ -37,6 +37,16 @@ type Config struct {
 	Retry            RetryConfig
 }
 
+// Service defines the SQL client contract used by runtime composition and reconciler layers.
+type Service interface {
+	Start(ctx context.Context)
+	Connected() bool
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	WithTx(ctx context.Context, operation string, fn func(context.Context, *sql.Tx) error) error
+	Close() error
+}
+
 func (c Config) Validate() error {
 	if strings.TrimSpace(c.Driver) == "" {
 		return errors.New("sql driver cannot be empty")
@@ -77,6 +87,8 @@ type Client struct {
 	connected atomic.Bool
 	started   atomic.Bool
 }
+
+var _ Service = (*Client)(nil)
 
 func New(cfg Config, logger zerolog.Logger) (*Client, error) {
 	if err := cfg.Validate(); err != nil {

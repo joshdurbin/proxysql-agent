@@ -7,6 +7,7 @@ require (
 	github.com/hashicorp/consul/api v1.29.4
 	github.com/prometheus/client_golang v1.4.0
 	github.com/rs/zerolog v1.33.0
+	github.com/samber/do v1.6.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
 	github.com/spf13/viper v1.21.0

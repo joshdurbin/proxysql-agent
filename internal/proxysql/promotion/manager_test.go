@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	proxysqlsqlc "github.com/joshdurbin/proxysql-agent/internal/proxysql/sqlc"
+	"github.com/joshdurbin/proxysql-agent/internal/proxysql/repository"
 	"github.com/rs/zerolog"
 )
 
@@ -23,12 +23,12 @@ type fakeRunner struct {
 	execErr   error
 }
 
-func (f *fakeRunner) InTx(ctx context.Context, operation string, fn func(context.Context, proxysqlsqlc.Querier) error) error {
+func (f *fakeRunner) InTx(ctx context.Context, operation string, fn func(context.Context, repository.Store) error) error {
 	f.txCalls = append(f.txCalls, operation)
 	if f.txErr != nil {
 		return f.txErr
 	}
-	return fn(ctx, nil)
+	return fn(ctx, &fakeStore{})
 }
 
 func (f *fakeRunner) ExecContext(_ context.Context, query string, _ ...any) (sql.Result, error) {
@@ -37,6 +37,10 @@ func (f *fakeRunner) ExecContext(_ context.Context, query string, _ ...any) (sql
 		return nil, f.execErr
 	}
 	return fakeResult(1), nil
+}
+
+type fakeStore struct {
+	repository.Store
 }
 
 func TestApply_DefaultPolicyLoadsRuntime(t *testing.T) {
@@ -50,7 +54,7 @@ func TestApply_DefaultPolicyLoadsRuntime(t *testing.T) {
 
 	called := false
 	plan := NewPlan()
-	plan.Add(ModuleMySQLUsers, "upsert-users", func(context.Context, proxysqlsqlc.Querier) error {
+	plan.Add(ModuleMySQLUsers, "upsert-users", func(context.Context, repository.Store) error {
 		called = true
 		return nil
 	})
@@ -86,7 +90,7 @@ func TestApply_GlobalSaveToDisk(t *testing.T) {
 	}
 
 	plan := NewPlan()
-	plan.Add(ModuleMySQLQueryRules, "upsert-rules", func(context.Context, proxysqlsqlc.Querier) error { return nil })
+	plan.Add(ModuleMySQLQueryRules, "upsert-rules", func(context.Context, repository.Store) error { return nil })
 
 	if err := manager.Apply(context.Background(), plan); err != nil {
 		t.Fatalf("apply failed: %v", err)
@@ -120,7 +124,7 @@ func TestApply_ModuleOverrideSaveOnly(t *testing.T) {
 	}
 
 	plan := NewPlan()
-	plan.Add(ModuleMySQLUsers, "upsert-users", func(context.Context, proxysqlsqlc.Querier) error { return nil })
+	plan.Add(ModuleMySQLUsers, "upsert-users", func(context.Context, repository.Store) error { return nil })
 
 	if err := manager.Apply(context.Background(), plan); err != nil {
 		t.Fatalf("apply failed: %v", err)
@@ -148,7 +152,7 @@ func TestApply_DisabledModuleSkipsOperations(t *testing.T) {
 
 	called := false
 	plan := NewPlan()
-	plan.Add(ModuleMySQLUsers, "upsert-users", func(context.Context, proxysqlsqlc.Querier) error {
+	plan.Add(ModuleMySQLUsers, "upsert-users", func(context.Context, repository.Store) error {
 		called = true
 		return nil
 	})
@@ -178,7 +182,7 @@ func TestApply_UnknownModuleReturnsError(t *testing.T) {
 	}
 
 	plan := NewPlan()
-	plan.Add(Module("unknown"), "noop", func(context.Context, proxysqlsqlc.Querier) error { return nil })
+	plan.Add(Module("unknown"), "noop", func(context.Context, repository.Store) error { return nil })
 
 	err = manager.Apply(context.Background(), plan)
 	if err == nil {
@@ -199,7 +203,7 @@ func TestApply_PropagatesTxError(t *testing.T) {
 	}
 
 	plan := NewPlan()
-	plan.Add(ModuleMySQLServers, "noop", func(context.Context, proxysqlsqlc.Querier) error { return nil })
+	plan.Add(ModuleMySQLServers, "noop", func(context.Context, repository.Store) error { return nil })
 
 	err = manager.Apply(context.Background(), plan)
 	if err == nil {

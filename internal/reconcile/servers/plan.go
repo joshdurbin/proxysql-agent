@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/promotion"
+	"github.com/joshdurbin/proxysql-agent/internal/proxysql/repository"
 	proxysqlsqlc "github.com/joshdurbin/proxysql-agent/internal/proxysql/sqlc"
 )
 
@@ -79,7 +80,7 @@ func addServerOperations(plan *promotion.Plan, summary *Summary, current []proxy
 			continue
 		}
 		row := desiredRow
-		plan.Add(promotion.ModuleMySQLServers, "upsert-main-mysql-server-"+key.String(), func(ctx context.Context, q proxysqlsqlc.Querier) error {
+		plan.Add(promotion.ModuleMySQLServers, "upsert-main-mysql-server-"+key.String(), func(ctx context.Context, q repository.Store) error {
 			return q.UpsertMainMySQLServer(ctx, row)
 		})
 		summary.ServerUpserts++
@@ -100,7 +101,7 @@ func addServerOperations(plan *promotion.Plan, summary *Summary, current []proxy
 			Hostname:    key.Hostname,
 			Port:        key.Port,
 		}
-		plan.Add(promotion.ModuleMySQLServers, "delete-main-mysql-server-"+key.String(), func(ctx context.Context, q proxysqlsqlc.Querier) error {
+		plan.Add(promotion.ModuleMySQLServers, "delete-main-mysql-server-"+key.String(), func(ctx context.Context, q repository.Store) error {
 			return q.DeleteMainMySQLServer(ctx, deleteArg)
 		})
 		summary.ServerDeletes++
@@ -137,7 +138,7 @@ func addReplicationHostgroupOperations(plan *promotion.Plan, summary *Summary, c
 			continue
 		}
 		row := desiredRow
-		plan.Add(promotion.ModuleMySQLReplicationHostgroups, "upsert-main-mysql-replication-hostgroup-"+key.String(), func(ctx context.Context, q proxysqlsqlc.Querier) error {
+		plan.Add(promotion.ModuleMySQLReplicationHostgroups, "upsert-main-mysql-replication-hostgroup-"+key.String(), func(ctx context.Context, q repository.Store) error {
 			return q.UpsertMainMySQLReplicationHostgroup(ctx, row)
 		})
 		summary.ReplicationHostgroupUpserts++
@@ -157,7 +158,7 @@ func addReplicationHostgroupOperations(plan *promotion.Plan, summary *Summary, c
 			WriterHostgroup: key.WriterHostgroup,
 			ReaderHostgroup: key.ReaderHostgroup,
 		}
-		plan.Add(promotion.ModuleMySQLReplicationHostgroups, "delete-main-mysql-replication-hostgroup-"+key.String(), func(ctx context.Context, q proxysqlsqlc.Querier) error {
+		plan.Add(promotion.ModuleMySQLReplicationHostgroups, "delete-main-mysql-replication-hostgroup-"+key.String(), func(ctx context.Context, q repository.Store) error {
 			return q.DeleteMainMySQLReplicationHostgroup(ctx, deleteArg)
 		})
 		summary.ReplicationHostgroupDeletes++
@@ -188,7 +189,7 @@ func addHostgroupAttributeOperations(plan *promotion.Plan, summary *Summary, cur
 			continue
 		}
 		row := desiredRow
-		plan.Add(promotion.ModuleMySQLHostgroupAttributes, fmt.Sprintf("upsert-main-mysql-hostgroup-attribute-%d", id), func(ctx context.Context, q proxysqlsqlc.Querier) error {
+		plan.Add(promotion.ModuleMySQLHostgroupAttributes, fmt.Sprintf("upsert-main-mysql-hostgroup-attribute-%d", id), func(ctx context.Context, q repository.Store) error {
 			return q.UpsertMainMySQLHostgroupAttribute(ctx, row)
 		})
 		summary.HostgroupAttributeUpserts++
@@ -205,7 +206,7 @@ func addHostgroupAttributeOperations(plan *promotion.Plan, summary *Summary, cur
 			continue
 		}
 		deleteID := id
-		plan.Add(promotion.ModuleMySQLHostgroupAttributes, fmt.Sprintf("delete-main-mysql-hostgroup-attribute-%d", id), func(ctx context.Context, q proxysqlsqlc.Querier) error {
+		plan.Add(promotion.ModuleMySQLHostgroupAttributes, fmt.Sprintf("delete-main-mysql-hostgroup-attribute-%d", id), func(ctx context.Context, q repository.Store) error {
 			return q.DeleteMainMySQLHostgroupAttribute(ctx, deleteID)
 		})
 		summary.HostgroupAttributeDeletes++

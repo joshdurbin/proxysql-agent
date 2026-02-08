@@ -6,12 +6,12 @@ import (
 	"fmt"
 
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/promotion"
-	proxysqlsqlc "github.com/joshdurbin/proxysql-agent/internal/proxysql/sqlc"
+	"github.com/joshdurbin/proxysql-agent/internal/proxysql/repository"
 	"github.com/rs/zerolog"
 )
 
 type TxRunner interface {
-	InTx(ctx context.Context, operation string, fn func(context.Context, proxysqlsqlc.Querier) error) error
+	InTx(ctx context.Context, operation string, fn func(context.Context, repository.Store) error) error
 }
 
 type PromotionApplier interface {
@@ -63,7 +63,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, desired DesiredState) (Summa
 
 func (r *Reconciler) readCurrentState(ctx context.Context) (CurrentState, error) {
 	var current CurrentState
-	err := r.runner.InTx(ctx, "read-current-query-rules", func(txCtx context.Context, q proxysqlsqlc.Querier) error {
+	err := r.runner.InTx(ctx, "read-current-query-rules", func(txCtx context.Context, q repository.Store) error {
 		var err error
 		current.Rules, err = q.ListMainMySQLQueryRules(txCtx)
 		if err != nil {

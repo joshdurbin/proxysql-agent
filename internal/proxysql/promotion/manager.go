@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"sync"
 
-	proxysqlsqlc "github.com/joshdurbin/proxysql-agent/internal/proxysql/sqlc"
+	"github.com/joshdurbin/proxysql-agent/internal/proxysql/repository"
 	"github.com/rs/zerolog"
 )
 
 type TxRunner interface {
-	InTx(ctx context.Context, operation string, fn func(context.Context, proxysqlsqlc.Querier) error) error
+	InTx(ctx context.Context, operation string, fn func(context.Context, repository.Store) error) error
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
@@ -87,7 +87,7 @@ func (c Config) ModulePolicy(module Module) ModulePolicy {
 type Operation struct {
 	Module  Module
 	Name    string
-	Execute func(context.Context, proxysqlsqlc.Querier) error
+	Execute func(context.Context, repository.Store) error
 }
 
 type Plan struct {
@@ -99,7 +99,7 @@ func NewPlan() Plan {
 	return Plan{Operations: []Operation{}, Order: []Module{}}
 }
 
-func (p *Plan) Add(module Module, name string, fn func(context.Context, proxysqlsqlc.Querier) error) {
+func (p *Plan) Add(module Module, name string, fn func(context.Context, repository.Store) error) {
 	p.Operations = append(p.Operations, Operation{Module: module, Name: name, Execute: fn})
 }
 
@@ -153,7 +153,7 @@ func (m *Manager) Apply(ctx context.Context, plan Plan) error {
 			continue
 		}
 
-		if err := m.runner.InTx(ctx, fmt.Sprintf("apply-%s", module), func(txCtx context.Context, q proxysqlsqlc.Querier) error {
+		if err := m.runner.InTx(ctx, fmt.Sprintf("apply-%s", module), func(txCtx context.Context, q repository.Store) error {
 			for _, op := range ops {
 				if err := op.Execute(txCtx, q); err != nil {
 					return fmt.Errorf("operation %q failed: %w", op.Name, err)

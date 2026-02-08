@@ -10,12 +10,13 @@ import (
 
 	"github.com/joshdurbin/proxysql-agent/internal/mysqlsource"
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/promotion"
+	"github.com/joshdurbin/proxysql-agent/internal/proxysql/repository"
 	proxysqlsqlc "github.com/joshdurbin/proxysql-agent/internal/proxysql/sqlc"
 	"github.com/rs/zerolog"
 )
 
 type TxRunner interface {
-	InTx(ctx context.Context, operation string, fn func(context.Context, proxysqlsqlc.Querier) error) error
+	InTx(ctx context.Context, operation string, fn func(context.Context, repository.Store) error) error
 }
 
 type PromotionApplier interface {
@@ -153,7 +154,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, nodes []mysqlsource.Node) (S
 			continue
 		}
 		row := desired
-		plan.Add(promotion.ModuleMySQLUsers, "upsert-main-mysql-user-"+username, func(ctx context.Context, q proxysqlsqlc.Querier) error {
+		plan.Add(promotion.ModuleMySQLUsers, "upsert-main-mysql-user-"+username, func(ctx context.Context, q repository.Store) error {
 			return q.UpsertMainMySQLUser(ctx, row)
 		})
 		summary.Upserts++
@@ -173,7 +174,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, nodes []mysqlsource.Node) (S
 
 	for _, username := range deleteCandidates {
 		deleteArg := proxysqlsqlc.DeleteMainMySQLUserParams{Username: username}
-		plan.Add(promotion.ModuleMySQLUsers, "delete-main-mysql-user-"+username, func(ctx context.Context, q proxysqlsqlc.Querier) error {
+		plan.Add(promotion.ModuleMySQLUsers, "delete-main-mysql-user-"+username, func(ctx context.Context, q repository.Store) error {
 			return q.DeleteMainMySQLUser(ctx, deleteArg)
 		})
 		summary.Deletes++
@@ -207,7 +208,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, nodes []mysqlsource.Node) (S
 
 func (r *Reconciler) listCurrentUsers(ctx context.Context) ([]proxysqlsqlc.MysqlUser, error) {
 	var users []proxysqlsqlc.MysqlUser
-	err := r.runner.InTx(ctx, "read-current-mysql-users", func(txCtx context.Context, q proxysqlsqlc.Querier) error {
+	err := r.runner.InTx(ctx, "read-current-mysql-users", func(txCtx context.Context, q repository.Store) error {
 		var err error
 		users, err = q.ListMainMySQLUsers(txCtx)
 		if err != nil {

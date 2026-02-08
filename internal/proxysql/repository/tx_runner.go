@@ -3,8 +3,6 @@ package repository
 import (
 	"context"
 	"database/sql"
-
-	proxysqlsqlc "github.com/joshdurbin/proxysql-agent/internal/proxysql/sqlc"
 )
 
 // SQLTransactionClient is the minimal SQL client contract needed for transaction-scoped sqlc execution.
@@ -22,9 +20,9 @@ func NewSQLCTxRunner(client SQLTransactionClient) *SQLCTxRunner {
 	return &SQLCTxRunner{client: client}
 }
 
-func (r *SQLCTxRunner) InTx(ctx context.Context, operation string, fn func(context.Context, proxysqlsqlc.Querier) error) error {
+func (r *SQLCTxRunner) InTx(ctx context.Context, operation string, fn func(context.Context, Store) error) error {
 	return r.client.WithTx(ctx, operation, func(txCtx context.Context, tx *sql.Tx) error {
-		return fn(txCtx, proxysqlsqlc.New(tx))
+		return fn(txCtx, NewSQLCStore(tx))
 	})
 }
 

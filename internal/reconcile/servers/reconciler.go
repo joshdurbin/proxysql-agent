@@ -8,12 +8,13 @@ import (
 	"time"
 
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/promotion"
+	"github.com/joshdurbin/proxysql-agent/internal/proxysql/repository"
 	proxysqlsqlc "github.com/joshdurbin/proxysql-agent/internal/proxysql/sqlc"
 	"github.com/rs/zerolog"
 )
 
 type TxRunner interface {
-	InTx(ctx context.Context, operation string, fn func(context.Context, proxysqlsqlc.Querier) error) error
+	InTx(ctx context.Context, operation string, fn func(context.Context, repository.Store) error) error
 }
 
 type PromotionApplier interface {
@@ -88,7 +89,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, desired DesiredState) (Summa
 
 func (r *Reconciler) readCurrentState(ctx context.Context) (CurrentState, error) {
 	var current CurrentState
-	err := r.runner.InTx(ctx, "read-current-server-config", func(txCtx context.Context, q proxysqlsqlc.Querier) error {
+	err := r.runner.InTx(ctx, "read-current-server-config", func(txCtx context.Context, q repository.Store) error {
 		var err error
 
 		current.Servers, err = q.ListMainMySQLServers(txCtx)
