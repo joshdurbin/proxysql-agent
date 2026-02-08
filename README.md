@@ -112,6 +112,7 @@ Health includes:
 - SQL connectivity state
 - config freshness vs `health.config_staleness_threshold`
 - query probe results
+- optional local Consul maintenance enforcement via `health.fail_on_local_consul_maintenance`
 
 ## Config Highlights
 

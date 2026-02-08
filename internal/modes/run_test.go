@@ -2,6 +2,7 @@ package modes
 
 import (
 	"testing"
+	"time"
 
 	"github.com/joshdurbin/proxysql-agent/internal/config"
 	consulwatch "github.com/joshdurbin/proxysql-agent/internal/consul"
@@ -70,5 +71,27 @@ func TestCountActivePeers(t *testing.T) {
 	}
 	if got, want := countActivePeers("db-store-1", nil), 1; got != want {
 		t.Fatalf("empty active peer fallback mismatch: got %d want %d", got, want)
+	}
+}
+
+func TestProbeStateFailsWhenLocalConsulMaintenanceEnforced(t *testing.T) {
+	t.Parallel()
+
+	provider := &probeProvider{
+		mode:                         config.ModeAgent,
+		started:                      time.Now().UTC().Add(-10 * time.Second),
+		sqlConfigured:                false,
+		requireSQL:                   false,
+		failOnLocalConsulMaintenance: true,
+		queryProbeResults:            map[string]queryProbeResult{},
+	}
+	provider.RecordLocalConsulMaintenance(true, time.Now().UTC(), nil)
+
+	state := provider.ProbeState()
+	if state.Healthy {
+		t.Fatal("expected unhealthy state when local consul maintenance is active")
+	}
+	if state.Ready {
+		t.Fatal("expected unready state when local consul maintenance is active")
 	}
 }

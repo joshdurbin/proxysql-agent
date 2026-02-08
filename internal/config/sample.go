@@ -115,7 +115,8 @@ func Sample(mode Mode) Config {
 		},
 		DryRun: false,
 		Health: HealthConfig{
-			ConfigStalenessThreshold: 2 * time.Minute,
+			ConfigStalenessThreshold:     2 * time.Minute,
+			FailOnLocalConsulMaintenance: false,
 			QueryProbes: []QueryProbeConfig{
 				{
 					Name:    "rw-probe",

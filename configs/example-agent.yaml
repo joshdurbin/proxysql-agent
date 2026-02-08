@@ -191,6 +191,7 @@ dry_run: false
 
 health:
   config_staleness_threshold: 2m
+  fail_on_local_consul_maintenance: false
   query_probes:
     - name: rw-probe
       target: read_write

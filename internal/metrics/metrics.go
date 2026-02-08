@@ -194,7 +194,7 @@ func (m *Collector) SetSQLConnectionStatus(connected bool) {
 	m.sqlConnected.Set(value)
 }
 
-func (m *Collector) SetHealthStatus(healthy, ready, sqlConnected, configStale bool) {
+func (m *Collector) SetHealthStatus(healthy, ready, sqlConnected, configStale, localConsulMaintenance bool) {
 	if m == nil {
 		return
 	}
@@ -202,6 +202,7 @@ func (m *Collector) SetHealthStatus(healthy, ready, sqlConnected, configStale bo
 	m.healthStatus.WithLabelValues("ready").Set(boolToFloat(ready))
 	m.healthStatus.WithLabelValues("sql_connected").Set(boolToFloat(sqlConnected))
 	m.healthStatus.WithLabelValues("config_stale").Set(boolToFloat(configStale))
+	m.healthStatus.WithLabelValues("local_consul_maintenance").Set(boolToFloat(localConsulMaintenance))
 }
 
 func (m *Collector) SetUptime(mode string, uptime time.Duration) {

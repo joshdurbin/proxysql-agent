@@ -134,8 +134,9 @@ type QueryProbeConfig struct {
 }
 
 type HealthConfig struct {
-	ConfigStalenessThreshold time.Duration      `yaml:"config_staleness_threshold"`
-	QueryProbes              []QueryProbeConfig `yaml:"query_probes"`
+	ConfigStalenessThreshold     time.Duration      `yaml:"config_staleness_threshold"`
+	FailOnLocalConsulMaintenance bool               `yaml:"fail_on_local_consul_maintenance"`
+	QueryProbes                  []QueryProbeConfig `yaml:"query_probes"`
 }
 
 type ResilienceConfig struct {
@@ -311,8 +312,9 @@ func Default(mode Mode) Config {
 		},
 		DryRun: envBoolOrDefault("PROXYSQL_AGENT_DRY_RUN", false),
 		Health: HealthConfig{
-			ConfigStalenessThreshold: envDurationOrDefault("PROXYSQL_AGENT_HEALTH_CONFIG_STALENESS_THRESHOLD", 2*time.Minute),
-			QueryProbes:              []QueryProbeConfig{},
+			ConfigStalenessThreshold:     envDurationOrDefault("PROXYSQL_AGENT_HEALTH_CONFIG_STALENESS_THRESHOLD", 2*time.Minute),
+			FailOnLocalConsulMaintenance: envBoolOrDefault("PROXYSQL_AGENT_HEALTH_FAIL_ON_LOCAL_CONSUL_MAINTENANCE", false),
+			QueryProbes:                  []QueryProbeConfig{},
 		},
 		Resilience: ResilienceConfig{
 			ProxySQL: retry,
@@ -491,6 +493,9 @@ func (c Config) Validate() error {
 	}
 	if err := validateHealthConfig(c.Health); err != nil {
 		return err
+	}
+	if c.Health.FailOnLocalConsulMaintenance && !c.Consul.Enabled {
+		return errors.New("health.fail_on_local_consul_maintenance requires consul.enabled=true")
 	}
 	if err := validatePromotionConfig(c.Promote); err != nil {
 		return err

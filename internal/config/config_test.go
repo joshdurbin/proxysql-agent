@@ -79,6 +79,7 @@ sync_intervals:
 query_cache_prefix: "proxysql/query-rules/by-db-cluster"
 health:
   config_staleness_threshold: 1m
+  fail_on_local_consul_maintenance: true
   query_probes:
     - name: p1
       target: read_only
@@ -137,6 +138,9 @@ resilience:
 	}
 	if got, want := cfg.ServerSync.DisappearanceTTL.String(), "10m0s"; got != want {
 		t.Fatalf("server_sync.disappearance_ttl mismatch: got %q want %q", got, want)
+	}
+	if got, want := cfg.Health.FailOnLocalConsulMaintenance, true; got != want {
+		t.Fatalf("health.fail_on_local_consul_maintenance mismatch: got %v want %v", got, want)
 	}
 }
 
@@ -271,6 +275,22 @@ func TestValidateRejectsMySQLSourceMissingPasswordWhenUsernameSet(t *testing.T) 
 		t.Fatal("expected validation error")
 	}
 	if !strings.Contains(err.Error(), "mysql_source.username and mysql_source.password") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestValidateRejectsHealthConsulMaintenanceToggleWhenConsulDisabled(t *testing.T) {
+	t.Parallel()
+
+	cfg := Default(ModeAgent)
+	cfg.Consul.Enabled = false
+	cfg.Health.FailOnLocalConsulMaintenance = true
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	if !strings.Contains(err.Error(), "health.fail_on_local_consul_maintenance") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

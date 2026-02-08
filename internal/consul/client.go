@@ -31,6 +31,7 @@ type serviceKVAPI interface {
 type serviceRegistryAPI interface {
 	ServiceRegister(service *consulapi.AgentServiceRegistration) error
 	ServiceDeregister(serviceID string) error
+	Checks() (map[string]*consulapi.AgentCheck, error)
 }
 
 type clientAdapter struct {
@@ -191,6 +192,38 @@ func (c *Client) DeregisterService(serviceID string) error {
 	}
 	c.logger.Info().Str("service_id", serviceID).Msg("deregistered proxysql-agent consul service")
 	return nil
+}
+
+func (c *Client) IsLocalNodeInMaintenance() (bool, error) {
+	if c.registry == nil {
+		return false, errors.New("consul service registry is not configured")
+	}
+
+	checks, err := c.registry.Checks()
+	if err != nil {
+		return false, fmt.Errorf("fetch local consul checks: %w", err)
+	}
+
+	for checkID, check := range checks {
+		id := strings.ToLower(strings.TrimSpace(checkID))
+		name := ""
+		status := ""
+		if check != nil {
+			name = strings.ToLower(strings.TrimSpace(check.Name))
+			status = strings.ToLower(strings.TrimSpace(check.Status))
+			if id == "" {
+				id = strings.ToLower(strings.TrimSpace(check.CheckID))
+			}
+		}
+
+		if strings.Contains(id, "_node_maintenance") || strings.Contains(name, "node maintenance") {
+			if status == "" || status != strings.ToLower(consulapi.HealthPassing) {
+				return true, nil
+			}
+		}
+	}
+
+	return false, nil
 }
 
 func normalizeConfig(cfg Config) (Config, error) {

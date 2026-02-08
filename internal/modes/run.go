@@ -26,20 +26,24 @@ import (
 )
 
 type probeProvider struct {
-	mode           config.Mode
-	started        time.Time
-	requireSQL     bool
-	sqlConfigured  bool
-	promotionReady bool
-	consulEnabled  bool
-	sqlClient      sqlclient.Service
-	staleness      time.Duration
-	queryProbeDefs []config.QueryProbeConfig
-	metrics        *agentmetrics.Collector
+	mode                         config.Mode
+	started                      time.Time
+	requireSQL                   bool
+	sqlConfigured                bool
+	promotionReady               bool
+	consulEnabled                bool
+	failOnLocalConsulMaintenance bool
+	sqlClient                    sqlclient.Service
+	staleness                    time.Duration
+	queryProbeDefs               []config.QueryProbeConfig
+	metrics                      *agentmetrics.Collector
 
-	mu                   sync.RWMutex
-	lastReconcileSuccess time.Time
-	queryProbeResults    map[string]queryProbeResult
+	mu                     sync.RWMutex
+	lastReconcileSuccess   time.Time
+	queryProbeResults      map[string]queryProbeResult
+	localConsulMaintenance bool
+	localConsulLastChecked time.Time
+	localConsulCheckError  string
 }
 
 type queryProbeResult struct {
@@ -71,11 +75,26 @@ func (p *probeProvider) RecordQueryProbe(name, target string, success bool, dura
 	p.queryProbeResults[name] = result
 }
 
+func (p *probeProvider) RecordLocalConsulMaintenance(maintenance bool, checkedAt time.Time, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.localConsulMaintenance = maintenance
+	p.localConsulLastChecked = checkedAt.UTC()
+	if err != nil {
+		p.localConsulCheckError = err.Error()
+		return
+	}
+	p.localConsulCheckError = ""
+}
+
 func (p *probeProvider) ProbeState() httpserver.ProbeState {
 	healthy := true
 	ready := true
 	configStale := false
 	sqlConnected := false
+	localConsulMaintenance := false
+	localConsulLastChecked := time.Time{}
+	localConsulCheckError := ""
 
 	p.mu.RLock()
 	lastReconcile := p.lastReconcileSuccess
@@ -83,6 +102,9 @@ func (p *probeProvider) ProbeState() httpserver.ProbeState {
 	for name, result := range p.queryProbeResults {
 		queryProbeResults[name] = result
 	}
+	localConsulMaintenance = p.localConsulMaintenance
+	localConsulLastChecked = p.localConsulLastChecked
+	localConsulCheckError = p.localConsulCheckError
 	p.mu.RUnlock()
 
 	details := map[string]any{
@@ -93,6 +115,21 @@ func (p *probeProvider) ProbeState() httpserver.ProbeState {
 		"consul_enabled":  p.consulEnabled,
 	}
 
+	if p.failOnLocalConsulMaintenance {
+		details["local_consul_maintenance_enforced"] = true
+		details["local_consul_maintenance"] = localConsulMaintenance
+		if !localConsulLastChecked.IsZero() {
+			details["local_consul_maintenance_last_checked"] = localConsulLastChecked
+		}
+		if localConsulCheckError != "" {
+			details["local_consul_maintenance_error"] = localConsulCheckError
+		}
+		if localConsulMaintenance {
+			healthy = false
+			ready = false
+		}
+	}
+
 	if !p.sqlConfigured {
 		details["proxysql_sql_connected"] = false
 		details["readiness_require_sql"] = p.requireSQL
@@ -101,7 +138,7 @@ func (p *probeProvider) ProbeState() httpserver.ProbeState {
 			ready = false
 		}
 		if p.metrics != nil {
-			p.metrics.SetHealthStatus(healthy, ready, sqlConnected, configStale)
+			p.metrics.SetHealthStatus(healthy, ready, sqlConnected, configStale, localConsulMaintenance)
 		}
 		return httpserver.ProbeState{Healthy: healthy, Ready: ready, Details: details}
 	}
@@ -121,6 +158,7 @@ func (p *probeProvider) ProbeState() httpserver.ProbeState {
 	now := time.Now().UTC()
 	if p.staleness > 0 && p.mode == config.ModeAgent {
 		if lastReconcile.IsZero() {
+			configStale = true
 			healthy = false
 			ready = false
 			details["config_staleness_seconds"] = -1
@@ -173,7 +211,7 @@ func (p *probeProvider) ProbeState() httpserver.ProbeState {
 	}
 
 	if p.metrics != nil {
-		p.metrics.SetHealthStatus(healthy, ready, sqlConnected, configStale)
+		p.metrics.SetHealthStatus(healthy, ready, sqlConnected, configStale, localConsulMaintenance)
 	}
 	return httpserver.ProbeState{Healthy: healthy, Ready: ready, Details: details}
 }
@@ -182,15 +220,16 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 	metrics := agentmetrics.Global()
 
 	provider := &probeProvider{
-		mode:              cfg.Mode,
-		started:           time.Now().UTC(),
-		requireSQL:        cfg.ReadinessRequireSQL,
-		sqlConfigured:     cfg.SQL.Enabled,
-		consulEnabled:     cfg.Mode == config.ModeAgent && cfg.Consul.Enabled,
-		staleness:         cfg.Health.ConfigStalenessThreshold,
-		queryProbeDefs:    append([]config.QueryProbeConfig(nil), cfg.Health.QueryProbes...),
-		queryProbeResults: make(map[string]queryProbeResult),
-		metrics:           metrics,
+		mode:                         cfg.Mode,
+		started:                      time.Now().UTC(),
+		requireSQL:                   cfg.ReadinessRequireSQL,
+		sqlConfigured:                cfg.SQL.Enabled,
+		consulEnabled:                cfg.Mode == config.ModeAgent && cfg.Consul.Enabled,
+		failOnLocalConsulMaintenance: cfg.Health.FailOnLocalConsulMaintenance,
+		staleness:                    cfg.Health.ConfigStalenessThreshold,
+		queryProbeDefs:               append([]config.QueryProbeConfig(nil), cfg.Health.QueryProbes...),
+		queryProbeResults:            make(map[string]queryProbeResult),
+		metrics:                      metrics,
 	}
 	metrics.SetUptime(string(cfg.Mode), time.Since(provider.started))
 	go func() {
@@ -268,8 +307,50 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 		}()
 	}
 
+	var consulClient *consulwatch.Client
+	consulLogger := logger.With().Str("component", "consul").Logger()
+	if cfg.Consul.Enabled && (cfg.Mode == config.ModeAgent || cfg.Health.FailOnLocalConsulMaintenance) {
+		var err error
+		consulClient, err = consulwatch.NewClient(consulwatch.Config{
+			Address:      cfg.Consul.Address,
+			Token:        cfg.Consul.Token,
+			Datacenter:   cfg.Consul.Datacenter,
+			WaitTime:     cfg.Consul.WaitTime,
+			ErrorBackoff: cfg.Consul.ErrorBackoff,
+		}, consulLogger)
+		if err != nil {
+			return err
+		}
+	}
+
+	if cfg.Consul.Enabled && cfg.Health.FailOnLocalConsulMaintenance {
+		if consulClient == nil {
+			return fmt.Errorf("consul client is required when health.fail_on_local_consul_maintenance=true")
+		}
+
+		checkLocalConsulMaintenance := func() {
+			maintenance, err := consulClient.IsLocalNodeInMaintenance()
+			provider.RecordLocalConsulMaintenance(maintenance, time.Now().UTC(), err)
+			if err != nil {
+				consulLogger.Warn().Err(err).Msg("failed to determine local consul maintenance state")
+			}
+		}
+		checkLocalConsulMaintenance()
+		go func() {
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					checkLocalConsulMaintenance()
+				}
+			}
+		}()
+	}
+
 	if cfg.Mode == config.ModeAgent && cfg.Consul.Enabled {
-		consulLogger := logger.With().Str("component", "consul").Logger()
 		sourceDSNTemplate, mysqlSourceConfigured, err := mysqlsource.BuildDSNTemplate(mysqlsource.ConnectionConfig{
 			DSNTemplate: cfg.MySQLSource.DSNTemplate,
 			Username:    cfg.MySQLSource.Username,
@@ -280,16 +361,10 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 			return err
 		}
 
-		consulClient, err := consulwatch.NewClient(consulwatch.Config{
-			Address:      cfg.Consul.Address,
-			Token:        cfg.Consul.Token,
-			Datacenter:   cfg.Consul.Datacenter,
-			WaitTime:     cfg.Consul.WaitTime,
-			ErrorBackoff: cfg.Consul.ErrorBackoff,
-		}, consulLogger)
-		if err != nil {
-			return err
+		if consulClient == nil {
+			return fmt.Errorf("consul client is not initialized")
 		}
+
 		agentServiceRegistration, err := buildAgentServiceRegistration(cfg)
 		if err != nil {
 			return err
