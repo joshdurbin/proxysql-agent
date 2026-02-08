@@ -29,6 +29,31 @@ type ServiceChange struct {
 	ObservedAt     time.Time
 }
 
+type AgentServiceMetadata struct {
+	Cluster         string
+	UpstreamService string
+	MaintenanceMode bool
+}
+
+type AgentServiceNode struct {
+	ServiceID   string
+	ServiceName string
+	NodeName    string
+	Address     string
+	Port        int
+	Tags        []string
+
+	Metadata AgentServiceMetadata
+}
+
+type AgentServiceChange struct {
+	Service        string
+	Index          uint64
+	Nodes          []AgentServiceNode
+	MetadataIssues []string
+	ObservedAt     time.Time
+}
+
 type KVPair struct {
 	Key         string
 	Value       []byte
@@ -156,6 +181,88 @@ func (w *Watcher) WatchService(ctx context.Context, service string, cfg WatchCon
 	}
 }
 
+func (w *Watcher) WatchAgentService(ctx context.Context, service string, cfg WatchConfig, out chan<- AgentServiceChange) {
+	service = strings.TrimSpace(service)
+	if service == "" {
+		w.logger.Error().Msg("watch agent service called with empty service name")
+		return
+	}
+
+	waitTime, errorBackoff := w.normalizeWatchConfig(cfg)
+	waitIndex := cfg.InitialIndex
+	lastEmittedIndex := uint64(0)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+
+		entries, meta, err := w.backend.HealthService(service, &consulapi.QueryOptions{
+			WaitIndex: waitIndex,
+			WaitTime:  waitTime,
+		})
+		if err != nil {
+			w.logger.Warn().
+				Err(err).
+				Str("service", service).
+				Uint64("wait_index", waitIndex).
+				Msg("consul agent service watch query failed")
+			if !sleepWithContext(ctx, errorBackoff) {
+				return
+			}
+			continue
+		}
+		if meta == nil {
+			w.logger.Warn().Str("service", service).Msg("consul agent service watch returned nil query metadata")
+			if !sleepWithContext(ctx, errorBackoff) {
+				return
+			}
+			continue
+		}
+
+		if meta.LastIndex > 0 && meta.LastIndex < waitIndex {
+			w.logger.Info().
+				Str("service", service).
+				Uint64("wait_index", waitIndex).
+				Uint64("last_index", meta.LastIndex).
+				Msg("consul agent service watch index reset detected; restarting from index 0")
+			waitIndex = 0
+			lastEmittedIndex = 0
+			continue
+		}
+
+		waitIndex = meta.LastIndex
+		if meta.LastIndex == 0 || meta.LastIndex == lastEmittedIndex {
+			continue
+		}
+
+		nodes := make([]AgentServiceNode, 0, len(entries))
+		issues := make([]string, 0)
+		for _, entry := range entries {
+			node, parseErr := agentServiceNodeFromEntry(entry)
+			if parseErr != nil {
+				issues = append(issues, parseErr.Error())
+				continue
+			}
+			nodes = append(nodes, node)
+		}
+
+		change := AgentServiceChange{
+			Service:        service,
+			Index:          meta.LastIndex,
+			Nodes:          nodes,
+			MetadataIssues: issues,
+			ObservedAt:     time.Now().UTC(),
+		}
+		if !sendAgentServiceChange(ctx, out, change) {
+			return
+		}
+		lastEmittedIndex = meta.LastIndex
+	}
+}
+
 func (w *Watcher) WatchKVPrefix(ctx context.Context, prefix string, cfg WatchConfig, out chan<- KVChange) {
 	prefix = strings.TrimSpace(prefix)
 	if prefix == "" {
@@ -249,12 +356,9 @@ func serviceNodeFromEntry(entry *consulapi.ServiceEntry) (ServiceNode, error) {
 		return ServiceNode{}, fmt.Errorf("service entry missing service")
 	}
 
-	address := strings.TrimSpace(entry.Service.Address)
-	if address == "" {
-		address = strings.TrimSpace(entry.Node.Address)
-	}
-	if address == "" {
-		return ServiceNode{}, fmt.Errorf("service %q/%q has empty address", entry.Service.Service, entry.Service.ID)
+	address, err := serviceAddressFromEntry(entry)
+	if err != nil {
+		return ServiceNode{}, err
 	}
 
 	meta, err := ParseDBServiceMetadata(entry.Service.Meta, entry.Node.Meta)
@@ -276,6 +380,84 @@ func serviceNodeFromEntry(entry *consulapi.ServiceEntry) (ServiceNode, error) {
 		Tags:        append([]string(nil), entry.Service.Tags...),
 		Metadata:    meta,
 	}, nil
+}
+
+func agentServiceNodeFromEntry(entry *consulapi.ServiceEntry) (AgentServiceNode, error) {
+	if entry == nil {
+		return AgentServiceNode{}, fmt.Errorf("nil service entry")
+	}
+	if entry.Node == nil {
+		return AgentServiceNode{}, fmt.Errorf("service entry missing node")
+	}
+	if entry.Service == nil {
+		return AgentServiceNode{}, fmt.Errorf("service entry missing service")
+	}
+
+	address, err := serviceAddressFromEntry(entry)
+	if err != nil {
+		return AgentServiceNode{}, err
+	}
+
+	meta, err := parseAgentServiceMetadata(entry.Service.Meta, entry.Node.Meta)
+	if err != nil {
+		return AgentServiceNode{}, fmt.Errorf("service %q/%q metadata invalid: %w", entry.Service.Service, entry.Service.ID, err)
+	}
+	maintenance, failing := classifyServiceEntryChecks(entry.Checks)
+	meta.MaintenanceMode = meta.MaintenanceMode || maintenance
+	if failing && !meta.MaintenanceMode {
+		return AgentServiceNode{}, fmt.Errorf("service %q/%q has non-passing health checks", entry.Service.Service, entry.Service.ID)
+	}
+
+	return AgentServiceNode{
+		ServiceID:   entry.Service.ID,
+		ServiceName: entry.Service.Service,
+		NodeName:    entry.Node.Node,
+		Address:     address,
+		Port:        entry.Service.Port,
+		Tags:        append([]string(nil), entry.Service.Tags...),
+		Metadata:    meta,
+	}, nil
+}
+
+func parseAgentServiceMetadata(serviceMeta, nodeMeta map[string]string) (AgentServiceMetadata, error) {
+	lookup := func(key string) string {
+		if value, ok := serviceMeta[key]; ok {
+			return strings.TrimSpace(value)
+		}
+		if value, ok := nodeMeta[key]; ok {
+			return strings.TrimSpace(value)
+		}
+		return ""
+	}
+
+	cluster := lookup("cluster")
+	if cluster == "" {
+		return AgentServiceMetadata{}, fmt.Errorf("missing metadata key: cluster")
+	}
+
+	meta := AgentServiceMetadata{
+		Cluster:         cluster,
+		UpstreamService: lookup("upstream_service"),
+	}
+	if raw := lookup("maintenance_mode"); raw != "" {
+		parsed, err := parseBool(raw, "maintenance_mode")
+		if err != nil {
+			return AgentServiceMetadata{}, err
+		}
+		meta.MaintenanceMode = parsed
+	}
+	return meta, nil
+}
+
+func serviceAddressFromEntry(entry *consulapi.ServiceEntry) (string, error) {
+	address := strings.TrimSpace(entry.Service.Address)
+	if address == "" {
+		address = strings.TrimSpace(entry.Node.Address)
+	}
+	if address == "" {
+		return "", fmt.Errorf("service %q/%q has empty address", entry.Service.Service, entry.Service.ID)
+	}
+	return address, nil
 }
 
 func classifyServiceEntryChecks(checks consulapi.HealthChecks) (maintenance bool, failing bool) {
@@ -326,6 +508,15 @@ func sendServiceChange(ctx context.Context, out chan<- ServiceChange, change Ser
 }
 
 func sendKVChange(ctx context.Context, out chan<- KVChange, change KVChange) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case out <- change:
+		return true
+	}
+}
+
+func sendAgentServiceChange(ctx context.Context, out chan<- AgentServiceChange, change AgentServiceChange) bool {
 	select {
 	case <-ctx.Done():
 		return false

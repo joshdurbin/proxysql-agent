@@ -339,6 +339,73 @@ func TestWatchServiceSkipsFailingNonMaintenanceNodes(t *testing.T) {
 	}
 }
 
+func TestWatchAgentServiceEmitsPeerNodes(t *testing.T) {
+	t.Parallel()
+
+	backend := &fakeBackend{
+		serviceResponses: []fakeServiceResponse{
+			{
+				entries: []*consulapi.ServiceEntry{
+					validAgentServiceEntry("proxy-1", "10.1.0.1"),
+					validAgentServiceEntry("proxy-2", "10.1.0.2"),
+				},
+				meta: &consulapi.QueryMeta{LastIndex: 1},
+			},
+		},
+	}
+	watcher := NewWatcher(backend, time.Millisecond, time.Millisecond, zerolog.Nop())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	changes := make(chan AgentServiceChange, 2)
+	go watcher.WatchAgentService(ctx, "proxysql-agent", WatchConfig{}, changes)
+
+	change := readAgentServiceChange(t, changes)
+	cancel()
+
+	if got, want := len(change.Nodes), 2; got != want {
+		t.Fatalf("agent node count mismatch: got %d want %d", got, want)
+	}
+	if got, want := change.Nodes[0].Metadata.Cluster, "db-store-1"; got != want {
+		t.Fatalf("cluster metadata mismatch: got %q want %q", got, want)
+	}
+}
+
+func TestWatchAgentServiceCapturesMetadataIssues(t *testing.T) {
+	t.Parallel()
+
+	badEntry := validAgentServiceEntry("proxy-1", "10.1.0.1")
+	delete(badEntry.Service.Meta, "cluster")
+	delete(badEntry.Node.Meta, "cluster")
+
+	backend := &fakeBackend{
+		serviceResponses: []fakeServiceResponse{
+			{
+				entries: []*consulapi.ServiceEntry{badEntry},
+				meta:    &consulapi.QueryMeta{LastIndex: 2},
+			},
+		},
+	}
+	watcher := NewWatcher(backend, time.Millisecond, time.Millisecond, zerolog.Nop())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	changes := make(chan AgentServiceChange, 2)
+	go watcher.WatchAgentService(ctx, "proxysql-agent", WatchConfig{}, changes)
+
+	change := readAgentServiceChange(t, changes)
+	cancel()
+
+	if got, want := len(change.Nodes), 0; got != want {
+		t.Fatalf("expected zero peer nodes, got %d", got)
+	}
+	if got, want := len(change.MetadataIssues), 1; got != want {
+		t.Fatalf("metadata issue count mismatch: got %d want %d", got, want)
+	}
+}
+
 func readServiceChange(t *testing.T, ch <-chan ServiceChange) ServiceChange {
 	t.Helper()
 	select {
@@ -358,6 +425,17 @@ func readKVChange(t *testing.T, ch <-chan KVChange) KVChange {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for kv change")
 		return KVChange{}
+	}
+}
+
+func readAgentServiceChange(t *testing.T, ch <-chan AgentServiceChange) AgentServiceChange {
+	t.Helper()
+	select {
+	case change := <-ch:
+		return change
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for agent service change")
+		return AgentServiceChange{}
 	}
 }
 
@@ -381,6 +459,33 @@ func validServiceEntry(nodeName, address string) *consulapi.ServiceEntry {
 				"max_connections":     "300",
 				"max_replication_lag": "5",
 				"check_type":          "read_only",
+			},
+		},
+	}
+}
+
+func validAgentServiceEntry(nodeName, address string) *consulapi.ServiceEntry {
+	return &consulapi.ServiceEntry{
+		Node: &consulapi.Node{
+			Node:    nodeName,
+			Address: address,
+			Meta: map[string]string{
+				"cluster": "db-store-1",
+			},
+		},
+		Service: &consulapi.AgentService{
+			ID:      "proxysql-agent-" + nodeName,
+			Service: "proxysql-agent",
+			Address: address,
+			Port:    8080,
+			Tags: []string{
+				"prometheus:true",
+				"prometheus-port:8080",
+				"prometheus-path:/metrics",
+			},
+			Meta: map[string]string{
+				"cluster":          "db-store-1",
+				"upstream_service": "db-store-1",
 			},
 		},
 	}

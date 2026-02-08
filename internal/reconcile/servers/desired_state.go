@@ -18,12 +18,19 @@ type DesiredState struct {
 }
 
 func BuildDesiredState(clusterName string, nodes []consulwatch.ServiceNode, proliferation config.HostgroupProliferationConfig) (DesiredState, error) {
+	return BuildDesiredStateWithPeerCount(clusterName, nodes, proliferation, 1)
+}
+
+func BuildDesiredStateWithPeerCount(clusterName string, nodes []consulwatch.ServiceNode, proliferation config.HostgroupProliferationConfig, activeProxyPeers int) (DesiredState, error) {
 	clusterName = strings.TrimSpace(clusterName)
 	if clusterName == "" {
 		return DesiredState{}, errors.New("cluster name cannot be empty")
 	}
 	if len(proliferation.Pools) == 0 {
 		return DesiredState{}, errors.New("hostgroup proliferation pools cannot be empty")
+	}
+	if activeProxyPeers <= 0 {
+		activeProxyPeers = 1
 	}
 
 	activeNodes := filterActiveNodes(clusterName, nodes)
@@ -84,7 +91,7 @@ func BuildDesiredState(clusterName string, nodes []consulwatch.ServiceNode, prol
 				Port:              int32(node.Port),
 				Status:            status,
 				Weight:            int32(node.Metadata.Weight),
-				MaxConnections:    int32(node.Metadata.MaxConnections),
+				MaxConnections:    distributeNodeConnections(node.Metadata.MaxConnections, activeProxyPeers),
 				MaxReplicationLag: int32(node.Metadata.MaxReplicationLag),
 				UseSsl:            boolToTinyInt(node.Metadata.UseSSL),
 				Comment:           fmt.Sprintf("%s-%s", displayNodeName(node), pool.Name),
@@ -154,4 +161,18 @@ func boolToTinyInt(value bool) int8 {
 		return 1
 	}
 	return 0
+}
+
+func distributeNodeConnections(maxConnections int, activeProxyPeers int) int32 {
+	if maxConnections <= 0 {
+		return 1
+	}
+	if activeProxyPeers <= 1 {
+		return int32(maxConnections)
+	}
+	perPeer := maxConnections / activeProxyPeers
+	if perPeer <= 0 {
+		perPeer = 1
+	}
+	return int32(perPeer)
 }

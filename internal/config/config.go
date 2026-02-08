@@ -140,12 +140,22 @@ type ResilienceConfig struct {
 }
 
 type ConsulConfig struct {
-	Enabled      bool          `yaml:"enabled"`
-	Address      string        `yaml:"address"`
-	Token        string        `yaml:"token"`
-	Datacenter   string        `yaml:"datacenter"`
-	WaitTime     time.Duration `yaml:"wait_time"`
-	ErrorBackoff time.Duration `yaml:"error_backoff"`
+	Enabled               bool          `yaml:"enabled"`
+	Address               string        `yaml:"address"`
+	Token                 string        `yaml:"token"`
+	Datacenter            string        `yaml:"datacenter"`
+	WaitTime              time.Duration `yaml:"wait_time"`
+	ErrorBackoff          time.Duration `yaml:"error_backoff"`
+	AgentServiceName      string        `yaml:"agent_service_name"`
+	AgentPeerService      string        `yaml:"agent_peer_service"`
+	AgentServiceID        string        `yaml:"agent_service_id"`
+	AgentServiceAddress   string        `yaml:"agent_service_address"`
+	AgentServicePort      int           `yaml:"agent_service_port"`
+	AgentServiceCheckPath string        `yaml:"agent_service_check_path"`
+	AgentPrometheusPath   string        `yaml:"agent_prometheus_path"`
+	AgentCheckInterval    time.Duration `yaml:"agent_check_interval"`
+	AgentCheckTimeout     time.Duration `yaml:"agent_check_timeout"`
+	AgentDeregisterAfter  time.Duration `yaml:"agent_deregister_after"`
 }
 
 type PromotionModuleConfig struct {
@@ -212,12 +222,22 @@ func Default(mode Mode) Config {
 		LogLevel:            envOrDefault("PROXYSQL_AGENT_LOG_LEVEL", "info"),
 		ReadinessRequireSQL: envBoolOrDefault("PROXYSQL_AGENT_READINESS_REQUIRE_SQL", false),
 		Consul: ConsulConfig{
-			Enabled:      envBoolOrDefault("PROXYSQL_AGENT_CONSUL_ENABLED", false),
-			Address:      envOrDefault("PROXYSQL_AGENT_CONSUL_HTTP_ADDR", "127.0.0.1:8500"),
-			Token:        strings.TrimSpace(os.Getenv("PROXYSQL_AGENT_CONSUL_TOKEN")),
-			Datacenter:   envOrDefault("PROXYSQL_AGENT_CONSUL_DATACENTER", ""),
-			WaitTime:     envDurationOrDefault("PROXYSQL_AGENT_CONSUL_WAIT_TIME", 30*time.Second),
-			ErrorBackoff: envDurationOrDefault("PROXYSQL_AGENT_CONSUL_ERROR_BACKOFF", 2*time.Second),
+			Enabled:               envBoolOrDefault("PROXYSQL_AGENT_CONSUL_ENABLED", false),
+			Address:               envOrDefault("PROXYSQL_AGENT_CONSUL_HTTP_ADDR", "127.0.0.1:8500"),
+			Token:                 strings.TrimSpace(os.Getenv("PROXYSQL_AGENT_CONSUL_TOKEN")),
+			Datacenter:            envOrDefault("PROXYSQL_AGENT_CONSUL_DATACENTER", ""),
+			WaitTime:              envDurationOrDefault("PROXYSQL_AGENT_CONSUL_WAIT_TIME", 30*time.Second),
+			ErrorBackoff:          envDurationOrDefault("PROXYSQL_AGENT_CONSUL_ERROR_BACKOFF", 2*time.Second),
+			AgentServiceName:      envOrDefault("PROXYSQL_AGENT_CONSUL_AGENT_SERVICE_NAME", "proxysql-agent"),
+			AgentPeerService:      envOrDefault("PROXYSQL_AGENT_CONSUL_AGENT_PEER_SERVICE", "proxysql-agent"),
+			AgentServiceID:        strings.TrimSpace(os.Getenv("PROXYSQL_AGENT_CONSUL_AGENT_SERVICE_ID")),
+			AgentServiceAddress:   strings.TrimSpace(os.Getenv("PROXYSQL_AGENT_CONSUL_AGENT_SERVICE_ADDRESS")),
+			AgentServicePort:      envIntOrDefault("PROXYSQL_AGENT_CONSUL_AGENT_SERVICE_PORT", 0),
+			AgentServiceCheckPath: envOrDefault("PROXYSQL_AGENT_CONSUL_AGENT_SERVICE_CHECK_PATH", "/healthz"),
+			AgentPrometheusPath:   envOrDefault("PROXYSQL_AGENT_CONSUL_AGENT_PROMETHEUS_PATH", "/metrics"),
+			AgentCheckInterval:    envDurationOrDefault("PROXYSQL_AGENT_CONSUL_AGENT_CHECK_INTERVAL", 10*time.Second),
+			AgentCheckTimeout:     envDurationOrDefault("PROXYSQL_AGENT_CONSUL_AGENT_CHECK_TIMEOUT", 2*time.Second),
+			AgentDeregisterAfter:  envDurationOrDefault("PROXYSQL_AGENT_CONSUL_AGENT_DEREGISTER_AFTER", 2*time.Minute),
 		},
 		MySQLSource: MySQLSourceConfig{
 			DSNTemplate:      envOrDefault("PROXYSQL_AGENT_MYSQL_SOURCE_DSN_TEMPLATE", ""),
@@ -487,12 +507,22 @@ func (c Config) Redacted() map[string]any {
 		"http_addr":        c.HTTPAddr,
 		"log_level":        c.LogLevel,
 		"consul": map[string]any{
-			"enabled":       c.Consul.Enabled,
-			"address":       c.Consul.Address,
-			"token":         redactToken(c.Consul.Token),
-			"datacenter":    c.Consul.Datacenter,
-			"wait_time":     c.Consul.WaitTime,
-			"error_backoff": c.Consul.ErrorBackoff,
+			"enabled":                  c.Consul.Enabled,
+			"address":                  c.Consul.Address,
+			"token":                    redactToken(c.Consul.Token),
+			"datacenter":               c.Consul.Datacenter,
+			"wait_time":                c.Consul.WaitTime,
+			"error_backoff":            c.Consul.ErrorBackoff,
+			"agent_service_name":       c.Consul.AgentServiceName,
+			"agent_peer_service":       c.Consul.AgentPeerService,
+			"agent_service_id":         c.Consul.AgentServiceID,
+			"agent_service_address":    c.Consul.AgentServiceAddress,
+			"agent_service_port":       c.Consul.AgentServicePort,
+			"agent_service_check_path": c.Consul.AgentServiceCheckPath,
+			"agent_prometheus_path":    c.Consul.AgentPrometheusPath,
+			"agent_check_interval":     c.Consul.AgentCheckInterval,
+			"agent_check_timeout":      c.Consul.AgentCheckTimeout,
+			"agent_deregister_after":   c.Consul.AgentDeregisterAfter,
 		},
 		"mysql_source": map[string]any{
 			"dsn_template":      redactDSN(c.MySQLSource.DSNTemplate),
@@ -561,6 +591,39 @@ func validateConsul(cfg ConsulConfig) error {
 	if cfg.Enabled {
 		if strings.TrimSpace(cfg.Address) == "" {
 			return errors.New("consul.address cannot be empty when consul.enabled=true")
+		}
+		if strings.TrimSpace(cfg.Token) == "" {
+			return errors.New("consul.token (ACL token) cannot be empty when consul.enabled=true")
+		}
+		if strings.TrimSpace(cfg.AgentServiceName) == "" {
+			return errors.New("consul.agent_service_name cannot be empty when consul.enabled=true")
+		}
+		if strings.TrimSpace(cfg.AgentPeerService) == "" {
+			return errors.New("consul.agent_peer_service cannot be empty when consul.enabled=true")
+		}
+		if strings.TrimSpace(cfg.AgentServiceCheckPath) == "" {
+			return errors.New("consul.agent_service_check_path cannot be empty when consul.enabled=true")
+		}
+		if !strings.HasPrefix(strings.TrimSpace(cfg.AgentServiceCheckPath), "/") {
+			return errors.New("consul.agent_service_check_path must start with '/'")
+		}
+		if strings.TrimSpace(cfg.AgentPrometheusPath) == "" {
+			return errors.New("consul.agent_prometheus_path cannot be empty when consul.enabled=true")
+		}
+		if !strings.HasPrefix(strings.TrimSpace(cfg.AgentPrometheusPath), "/") {
+			return errors.New("consul.agent_prometheus_path must start with '/'")
+		}
+		if cfg.AgentServicePort < 0 {
+			return errors.New("consul.agent_service_port cannot be negative")
+		}
+		if cfg.AgentCheckInterval <= 0 {
+			return errors.New("consul.agent_check_interval must be greater than zero")
+		}
+		if cfg.AgentCheckTimeout <= 0 {
+			return errors.New("consul.agent_check_timeout must be greater than zero")
+		}
+		if cfg.AgentDeregisterAfter <= 0 {
+			return errors.New("consul.agent_deregister_after must be greater than zero")
 		}
 	}
 	if cfg.WaitTime <= 0 {

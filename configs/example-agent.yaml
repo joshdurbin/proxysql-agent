@@ -7,9 +7,20 @@ readiness_require_sql: true
 consul:
   enabled: true
   address: "127.0.0.1:8500"
+  token: "replace-with-consul-acl-token"
   datacenter: ""
   wait_time: 30s
   error_backoff: 2s
+  agent_service_name: "proxysql-agent"
+  agent_peer_service: "proxysql-agent"
+  agent_service_id: ""
+  agent_service_address: ""
+  agent_service_port: 0
+  agent_service_check_path: "/healthz"
+  agent_prometheus_path: "/metrics"
+  agent_check_interval: 10s
+  agent_check_timeout: 2s
+  agent_deregister_after: 2m
 
 mysql_source:
   dsn_template: "agent:agent@tcp(%s:%d)/mysql"

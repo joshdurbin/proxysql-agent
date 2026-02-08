@@ -221,11 +221,41 @@ func addCommonConfigFlags(flags *pflag.FlagSet, bindings *[]flagBinding) {
 	flags.String("consul-datacenter", "", "Consul datacenter")
 	bind(bindings, "consul-datacenter", "consul.datacenter", flagString)
 
+	flags.String("consul-agent-service-name", "", "Consul service name for proxysql-agent self registration")
+	bind(bindings, "consul-agent-service-name", "consul.agent_service_name", flagString)
+
+	flags.String("consul-agent-peer-service", "", "Consul service name to watch for proxysql-agent peers")
+	bind(bindings, "consul-agent-peer-service", "consul.agent_peer_service", flagString)
+
+	flags.String("consul-agent-service-id", "", "Consul service ID for proxysql-agent self registration")
+	bind(bindings, "consul-agent-service-id", "consul.agent_service_id", flagString)
+
+	flags.String("consul-agent-service-address", "", "Consul service address for proxysql-agent self registration")
+	bind(bindings, "consul-agent-service-address", "consul.agent_service_address", flagString)
+
+	flags.Int("consul-agent-service-port", 0, "Consul service port for proxysql-agent self registration (0 uses http_addr port)")
+	bind(bindings, "consul-agent-service-port", "consul.agent_service_port", flagInt)
+
+	flags.String("consul-agent-service-check-path", "", "HTTP path for Consul health check registration")
+	bind(bindings, "consul-agent-service-check-path", "consul.agent_service_check_path", flagString)
+
+	flags.String("consul-agent-prometheus-path", "", "HTTP path exposed for Prometheus scraping tags")
+	bind(bindings, "consul-agent-prometheus-path", "consul.agent_prometheus_path", flagString)
+
 	flags.Duration("consul-wait-time", 0, "Consul blocking query wait time")
 	bind(bindings, "consul-wait-time", "consul.wait_time", flagDuration)
 
 	flags.Duration("consul-error-backoff", 0, "Consul retry backoff after watch errors")
 	bind(bindings, "consul-error-backoff", "consul.error_backoff", flagDuration)
+
+	flags.Duration("consul-agent-check-interval", 0, "Consul health check interval for proxysql-agent service registration")
+	bind(bindings, "consul-agent-check-interval", "consul.agent_check_interval", flagDuration)
+
+	flags.Duration("consul-agent-check-timeout", 0, "Consul health check timeout for proxysql-agent service registration")
+	bind(bindings, "consul-agent-check-timeout", "consul.agent_check_timeout", flagDuration)
+
+	flags.Duration("consul-agent-deregister-after", 0, "Consul deregistration timeout for proxysql-agent service registration")
+	bind(bindings, "consul-agent-deregister-after", "consul.agent_deregister_after", flagDuration)
 
 	flags.String("mysql-source-dsn-template", "", "MySQL source DSN template (must include %s host and %d port)")
 	bind(bindings, "mysql-source-dsn-template", "mysql_source.dsn_template", flagString)

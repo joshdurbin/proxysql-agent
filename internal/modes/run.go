@@ -2,6 +2,11 @@ package modes
 
 import (
 	"context"
+	"fmt"
+	"net"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -248,6 +253,18 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 		if err != nil {
 			return err
 		}
+		agentServiceRegistration, err := buildAgentServiceRegistration(cfg)
+		if err != nil {
+			return err
+		}
+		if err := consulClient.RegisterAgentService(agentServiceRegistration); err != nil {
+			return err
+		}
+		defer func() {
+			if err := consulClient.DeregisterService(agentServiceRegistration.ServiceID); err != nil {
+				consulLogger.Warn().Err(err).Str("service_id", agentServiceRegistration.ServiceID).Msg("failed to deregister proxysql-agent consul service")
+			}
+		}()
 
 		var topologyProbe *mysqlsource.TopologyProbe
 		if cfg.MySQLSource.DSNTemplate != "" {
@@ -332,9 +349,11 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 
 		watcher := consulClient.NewWatcher()
 		serviceChanges := make(chan consulwatch.ServiceChange, 4)
+		peerServiceChanges := make(chan consulwatch.AgentServiceChange, 4)
 		kvChanges := make(chan consulwatch.KVChange, 4)
 
 		go watcher.WatchService(ctx, cfg.UpstreamService, consulwatch.WatchConfig{}, serviceChanges)
+		go watcher.WatchAgentService(ctx, cfg.Consul.AgentPeerService, consulwatch.WatchConfig{}, peerServiceChanges)
 		go watcher.WatchKVPrefix(ctx, cfg.QueryCachePrefix, consulwatch.WatchConfig{}, kvChanges)
 
 		go func() {
@@ -363,12 +382,14 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 
 			latestServiceNodes := make([]consulwatch.ServiceNode, 0)
 			latestMySQLNodes := make([]mysqlsource.Node, 0)
+			latestPeerNodes := make([]consulwatch.AgentServiceNode, 0)
+			activePeerCount := 1
 			runServerReconcile := func(trigger string) {
 				if serverReconciler == nil {
 					return
 				}
 				started := time.Now()
-				desired, err := serversreconcile.BuildDesiredState(cfg.ClusterName, latestServiceNodes, cfg.HostgroupProliferation)
+				desired, err := serversreconcile.BuildDesiredStateWithPeerCount(cfg.ClusterName, latestServiceNodes, cfg.HostgroupProliferation, activePeerCount)
 				if err != nil {
 					metrics.ObserveReconcile("servers", time.Since(started), false)
 					consulLogger.Warn().Err(err).Str("trigger", trigger).Msg("skipping server reconcile")
@@ -458,6 +479,22 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 
 					runServerReconcile("service-change")
 					runUserSync("service-change")
+				case change := <-peerServiceChanges:
+					metrics.IncWatchEvent("peer_service")
+					latestPeerNodes = append([]consulwatch.AgentServiceNode(nil), change.Nodes...)
+					activePeerCount = countActivePeers(cfg.ClusterName, latestPeerNodes)
+					consulLogger.Info().
+						Str("watch", "peer_service").
+						Str("service", change.Service).
+						Uint64("index", change.Index).
+						Int("peer_count", len(change.Nodes)).
+						Int("active_peer_count", activePeerCount).
+						Int("metadata_issue_count", len(change.MetadataIssues)).
+						Msg("received proxysql-agent peer service change event")
+					if len(change.MetadataIssues) > 0 {
+						consulLogger.Warn().Strs("issues", change.MetadataIssues).Msg("peer service metadata validation issues")
+					}
+					runServerReconcile("peer-service-change")
 				case <-serverReconcileCh:
 					runServerReconcile("interval")
 				case <-userSyncCh:
@@ -539,4 +576,122 @@ func consulNodesToMySQLSource(nodes []consulwatch.ServiceNode) []mysqlsource.Nod
 		out = append(out, mysqlNode)
 	}
 	return out
+}
+
+func countActivePeers(clusterName string, nodes []consulwatch.AgentServiceNode) int {
+	clusterName = strings.TrimSpace(clusterName)
+	active := 0
+	for _, node := range nodes {
+		if node.Port <= 0 || strings.TrimSpace(node.Address) == "" {
+			continue
+		}
+		if clusterName != "" && strings.TrimSpace(node.Metadata.Cluster) != "" && strings.TrimSpace(node.Metadata.Cluster) != clusterName {
+			continue
+		}
+		if node.Metadata.MaintenanceMode {
+			continue
+		}
+		active++
+	}
+	if active <= 0 {
+		return 1
+	}
+	return active
+}
+
+func buildAgentServiceRegistration(cfg config.Config) (consulwatch.AgentServiceRegistration, error) {
+	serviceName := strings.TrimSpace(cfg.Consul.AgentServiceName)
+	if serviceName == "" {
+		return consulwatch.AgentServiceRegistration{}, fmt.Errorf("consul.agent_service_name cannot be empty")
+	}
+
+	address := strings.TrimSpace(cfg.Consul.AgentServiceAddress)
+	port := cfg.Consul.AgentServicePort
+
+	httpHost, httpPort, err := splitHostPort(cfg.HTTPAddr)
+	if err != nil {
+		return consulwatch.AgentServiceRegistration{}, fmt.Errorf("derive consul service registration from http_addr %q: %w", cfg.HTTPAddr, err)
+	}
+	if port <= 0 {
+		port = httpPort
+	}
+	if port <= 0 {
+		return consulwatch.AgentServiceRegistration{}, fmt.Errorf("unable to determine consul agent service port from consul.agent_service_port or http_addr")
+	}
+
+	if address == "" {
+		if isBindableWildcard(httpHost) || httpHost == "" {
+			hostname, err := os.Hostname()
+			if err != nil {
+				return consulwatch.AgentServiceRegistration{}, fmt.Errorf("resolve hostname for consul agent service address: %w", err)
+			}
+			address = hostname
+		} else {
+			address = httpHost
+		}
+	}
+
+	serviceID := strings.TrimSpace(cfg.Consul.AgentServiceID)
+	if serviceID == "" {
+		hostname, err := os.Hostname()
+		if err != nil {
+			hostname = "unknown-host"
+		}
+		hostname = strings.ReplaceAll(strings.TrimSpace(hostname), " ", "-")
+		serviceID = fmt.Sprintf("%s-%s-%d", serviceName, hostname, port)
+	}
+
+	return consulwatch.AgentServiceRegistration{
+		ServiceID:       serviceID,
+		ServiceName:     serviceName,
+		Address:         address,
+		Port:            port,
+		ClusterName:     strings.TrimSpace(cfg.ClusterName),
+		UpstreamService: strings.TrimSpace(cfg.UpstreamService),
+		PrometheusPath:  normalizeHTTPPath(cfg.Consul.AgentPrometheusPath),
+		HealthPath:      normalizeHTTPPath(cfg.Consul.AgentServiceCheckPath),
+		CheckInterval:   cfg.Consul.AgentCheckInterval,
+		CheckTimeout:    cfg.Consul.AgentCheckTimeout,
+		DeregisterAfter: cfg.Consul.AgentDeregisterAfter,
+	}, nil
+}
+
+func splitHostPort(addr string) (string, int, error) {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return "", 0, fmt.Errorf("empty address")
+	}
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		// Best effort for raw port strings such as "8080".
+		if rawPort, convErr := strconv.Atoi(addr); convErr == nil {
+			return "", rawPort, nil
+		}
+		return "", 0, err
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return "", 0, err
+	}
+	return strings.TrimSpace(host), port, nil
+}
+
+func isBindableWildcard(host string) bool {
+	switch strings.TrimSpace(strings.ToLower(host)) {
+	case "", "0.0.0.0", "::", "[::]":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeHTTPPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "/"
+	}
+	if strings.HasPrefix(path, "/") {
+		return path
+	}
+	return "/" + path
 }

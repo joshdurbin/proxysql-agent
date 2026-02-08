@@ -32,6 +32,7 @@ log_level: debug
 consul:
   enabled: true
   address: "127.0.0.1:8500"
+  token: "test-acl-token"
   wait_time: 15s
   error_backoff: 2s
 mysql_source:
@@ -191,12 +192,30 @@ func TestValidateRejectsConsulEnabledWithoutAddress(t *testing.T) {
 	cfg := Default(ModeAgent)
 	cfg.Consul.Enabled = true
 	cfg.Consul.Address = ""
+	cfg.Consul.Token = "test-acl-token"
 
 	err := cfg.Validate()
 	if err == nil {
 		t.Fatal("expected validation error")
 	}
 	if !strings.Contains(err.Error(), "consul.address") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestValidateRejectsConsulEnabledWithoutToken(t *testing.T) {
+	t.Parallel()
+
+	cfg := Default(ModeAgent)
+	cfg.Consul.Enabled = true
+	cfg.Consul.Address = "127.0.0.1:8500"
+	cfg.Consul.Token = ""
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	if !strings.Contains(err.Error(), "consul.token") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

@@ -138,3 +138,44 @@ func TestBuildDesiredStateAllowsNoActiveNodes(t *testing.T) {
 		t.Fatalf("expected one replication hostgroup, got %d", got)
 	}
 }
+
+func TestBuildDesiredStateWithPeerCountScalesConnections(t *testing.T) {
+	t.Parallel()
+
+	proliferation := config.HostgroupProliferationConfig{
+		Pools: []config.HostgroupPoolConfig{
+			{Name: "services", WriterHostgroup: 1, ReaderHostgroup: 2, MaxConnections: 100},
+		},
+	}
+	nodes := []consulwatch.ServiceNode{
+		{
+			NodeName: "db-a",
+			Address:  "10.0.0.1",
+			Port:     3306,
+			Metadata: consulwatch.DBServiceMetadata{
+				Cluster:        "db-store-1",
+				Weight:         100,
+				MaxConnections: 100,
+			},
+		},
+	}
+
+	desired, err := BuildDesiredStateWithPeerCount("db-store-1", nodes, proliferation, 3)
+	if err != nil {
+		t.Fatalf("build desired with peers: %v", err)
+	}
+	if got, want := len(desired.Servers), 1; got != want {
+		t.Fatalf("server count mismatch: got %d want %d", got, want)
+	}
+	if got, want := desired.Servers[0].MaxConnections, int32(33); got != want {
+		t.Fatalf("scaled max_connections mismatch: got %d want %d", got, want)
+	}
+
+	desired, err = BuildDesiredStateWithPeerCount("db-store-1", nodes, proliferation, 2)
+	if err != nil {
+		t.Fatalf("build desired with peers=2: %v", err)
+	}
+	if got, want := desired.Servers[0].MaxConnections, int32(50); got != want {
+		t.Fatalf("scaled max_connections mismatch for peers=2: got %d want %d", got, want)
+	}
+}
