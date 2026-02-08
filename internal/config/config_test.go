@@ -36,7 +36,9 @@ consul:
   wait_time: 15s
   error_backoff: 2s
 mysql_source:
-  dsn_template: "agent:agent@tcp(%s:%d)/mysql"
+  username: "agent"
+  password: "agent-pass"
+  database: "mysql"
   operation_timeout: 3s
 sql:
   dsn: "agent:agent@tcp(127.0.0.1:6032)/main"
@@ -124,8 +126,14 @@ resilience:
 	if !cfg.Consul.Enabled {
 		t.Fatal("expected consul.enabled=true")
 	}
-	if got, want := cfg.MySQLSource.DSNTemplate, "agent:agent@tcp(%s:%d)/mysql"; got != want {
-		t.Fatalf("mysql_source.dsn_template mismatch: got %q want %q", got, want)
+	if got, want := cfg.MySQLSource.Username, "agent"; got != want {
+		t.Fatalf("mysql_source.username mismatch: got %q want %q", got, want)
+	}
+	if got, want := cfg.MySQLSource.Password, "agent-pass"; got != want {
+		t.Fatalf("mysql_source.password mismatch: got %q want %q", got, want)
+	}
+	if got, want := cfg.MySQLSource.Database, "mysql"; got != want {
+		t.Fatalf("mysql_source.database mismatch: got %q want %q", got, want)
 	}
 	if got, want := cfg.ServerSync.DisappearanceTTL.String(), "10m0s"; got != want {
 		t.Fatalf("server_sync.disappearance_ttl mismatch: got %q want %q", got, want)
@@ -246,6 +254,23 @@ func TestValidateRejectsNegativeServerDisappearanceTTL(t *testing.T) {
 		t.Fatal("expected validation error")
 	}
 	if !strings.Contains(err.Error(), "server_sync.disappearance_ttl") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestValidateRejectsMySQLSourceMissingPasswordWhenUsernameSet(t *testing.T) {
+	t.Parallel()
+
+	cfg := Default(ModeAgent)
+	cfg.MySQLSource.DSNTemplate = ""
+	cfg.MySQLSource.Username = "agent"
+	cfg.MySQLSource.Password = ""
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	if !strings.Contains(err.Error(), "mysql_source.username and mysql_source.password") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

@@ -52,6 +52,9 @@ type SQLConfig struct {
 
 type MySQLSourceConfig struct {
 	DSNTemplate      string        `yaml:"dsn_template"`
+	Username         string        `yaml:"username"`
+	Password         string        `yaml:"password"`
+	Database         string        `yaml:"database"`
 	OperationTimeout time.Duration `yaml:"operation_timeout"`
 }
 
@@ -241,6 +244,9 @@ func Default(mode Mode) Config {
 		},
 		MySQLSource: MySQLSourceConfig{
 			DSNTemplate:      envOrDefault("PROXYSQL_AGENT_MYSQL_SOURCE_DSN_TEMPLATE", ""),
+			Username:         strings.TrimSpace(os.Getenv("PROXYSQL_AGENT_MYSQL_SOURCE_USERNAME")),
+			Password:         os.Getenv("PROXYSQL_AGENT_MYSQL_SOURCE_PASSWORD"),
+			Database:         envOrDefault("PROXYSQL_AGENT_MYSQL_SOURCE_DATABASE", ""),
 			OperationTimeout: envDurationOrDefault("PROXYSQL_AGENT_MYSQL_SOURCE_OPERATION_TIMEOUT", 3*time.Second),
 		},
 		SQL: SQLConfig{
@@ -526,6 +532,9 @@ func (c Config) Redacted() map[string]any {
 		},
 		"mysql_source": map[string]any{
 			"dsn_template":      redactDSN(c.MySQLSource.DSNTemplate),
+			"username":          c.MySQLSource.Username,
+			"password":          redactToken(c.MySQLSource.Password),
+			"database":          c.MySQLSource.Database,
 			"operation_timeout": c.MySQLSource.OperationTimeout,
 		},
 		"readiness_require_sql":   c.ReadinessRequireSQL,
@@ -641,14 +650,25 @@ func validateMySQLSource(cfg MySQLSourceConfig) error {
 	}
 
 	template := strings.TrimSpace(cfg.DSNTemplate)
-	if template == "" {
+	if template != "" {
+		if !strings.Contains(template, "%s") {
+			return errors.New("mysql_source.dsn_template must include %s for host")
+		}
+		if !strings.Contains(template, "%d") {
+			return errors.New("mysql_source.dsn_template must include %d for port")
+		}
 		return nil
 	}
-	if !strings.Contains(template, "%s") {
-		return errors.New("mysql_source.dsn_template must include %s for host")
+
+	username := strings.TrimSpace(cfg.Username)
+	password := cfg.Password
+	hasUsername := username != ""
+	hasPassword := password != ""
+	if !hasUsername && !hasPassword {
+		return nil
 	}
-	if !strings.Contains(template, "%d") {
-		return errors.New("mysql_source.dsn_template must include %d for port")
+	if !hasUsername || !hasPassword {
+		return errors.New("mysql_source.username and mysql_source.password must both be set when mysql_source.dsn_template is empty")
 	}
 	return nil
 }

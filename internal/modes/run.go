@@ -21,6 +21,7 @@ import (
 	serversreconcile "github.com/joshdurbin/proxysql-agent/internal/reconcile/servers"
 	usersreconcile "github.com/joshdurbin/proxysql-agent/internal/reconcile/users"
 	"github.com/joshdurbin/proxysql-agent/internal/sqlclient"
+	"github.com/joshdurbin/proxysql-agent/internal/state"
 	"github.com/rs/zerolog"
 )
 
@@ -183,7 +184,7 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 	}
 	var promotionManager *promotion.Manager
 	var txRunner *repository.SQLCTxRunner
-	var userStateStore *usersreconcile.StateStore
+	var userStateStore *state.UserRetentionStore
 
 	if cfg.SQL.Enabled {
 		sqlDeps, err := buildSQLDependencies(cfg, logger, metrics)
@@ -243,6 +244,16 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 
 	if cfg.Mode == config.ModeAgent && cfg.Consul.Enabled {
 		consulLogger := logger.With().Str("component", "consul").Logger()
+		sourceDSNTemplate, mysqlSourceConfigured, err := mysqlsource.BuildDSNTemplate(mysqlsource.ConnectionConfig{
+			DSNTemplate: cfg.MySQLSource.DSNTemplate,
+			Username:    cfg.MySQLSource.Username,
+			Password:    cfg.MySQLSource.Password,
+			Database:    cfg.MySQLSource.Database,
+		})
+		if err != nil {
+			return err
+		}
+
 		consulClient, err := consulwatch.NewClient(consulwatch.Config{
 			Address:      cfg.Consul.Address,
 			Token:        cfg.Consul.Token,
@@ -267,9 +278,9 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 		}()
 
 		var topologyProbe *mysqlsource.TopologyProbe
-		if cfg.MySQLSource.DSNTemplate != "" {
+		if mysqlSourceConfigured {
 			topologyChecker, err := mysqlsource.NewSQLSuperReadOnlyChecker(mysqlsource.SQLSuperReadOnlyCheckerConfig{
-				DSNTemplate:      cfg.MySQLSource.DSNTemplate,
+				DSNTemplate:      sourceDSNTemplate,
 				OperationTimeout: cfg.MySQLSource.OperationTimeout,
 			}, logger.With().Str("component", "mysqlsource").Logger())
 			if err != nil {
@@ -299,19 +310,19 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 		}
 
 		var userReconciler *usersreconcile.Reconciler
-		if txRunner != nil && promotionManager != nil && cfg.MySQLSource.DSNTemplate != "" {
+		if txRunner != nil && promotionManager != nil && mysqlSourceConfigured {
 			policy, err := usersreconcile.BuildPolicy(cfg)
 			if err != nil {
 				return err
 			}
-			store, err := usersreconcile.NewStateStore(cfg.UserSync.StateDBPath)
+			store, err := state.NewUserRetentionStore(cfg.UserSync.StateDBPath)
 			if err != nil {
 				return err
 			}
 			userStateStore = store
 
 			source, err := usersreconcile.NewMySQLSource(
-				cfg.MySQLSource.DSNTemplate,
+				sourceDSNTemplate,
 				cfg.MySQLSource.OperationTimeout,
 				topologyProbe,
 				logger.With().Str("component", "mysql-user-source").Logger(),

@@ -114,6 +114,10 @@ Key sections:
 - `promote`
 - `health`
 
+`mysql_source` supports either:
+- `username` + `password` (+ optional `database`, default `mysql`)
+- or `dsn_template` for advanced DSN control
+
 ## Quick Start
 
 Build:

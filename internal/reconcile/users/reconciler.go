@@ -23,6 +23,13 @@ type PromotionApplier interface {
 	Apply(ctx context.Context, plan promotion.Plan) error
 }
 
+type RetentionStore interface {
+	TouchUsers(ctx context.Context, cluster string, usernames []string, seenAt time.Time) error
+	EnsureUsers(ctx context.Context, cluster string, usernames []string, seenAt time.Time) error
+	ListExpiredUsers(ctx context.Context, cluster string, cutoff time.Time) ([]string, error)
+	RemoveUsers(ctx context.Context, cluster string, usernames []string) error
+}
+
 type Summary struct {
 	SourceNode  string
 	Upserts     int
@@ -34,12 +41,12 @@ type Reconciler struct {
 	runner   TxRunner
 	promoter PromotionApplier
 	source   Source
-	store    *StateStore
+	store    RetentionStore
 	policy   Policy
 	logger   zerolog.Logger
 }
 
-func NewReconciler(runner TxRunner, promoter PromotionApplier, source Source, store *StateStore, policy Policy, logger zerolog.Logger) (*Reconciler, error) {
+func NewReconciler(runner TxRunner, promoter PromotionApplier, source Source, store RetentionStore, policy Policy, logger zerolog.Logger) (*Reconciler, error) {
 	if runner == nil {
 		return nil, errors.New("tx runner cannot be nil")
 	}

@@ -23,7 +23,9 @@ consul:
   agent_deregister_after: 2m
 
 mysql_source:
-  dsn_template: "agent:agent@tcp(%s:%d)/mysql"
+  username: "agent"
+  password: "agent"
+  database: "mysql"
   operation_timeout: 3s
 
 sql:

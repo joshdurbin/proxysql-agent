@@ -1,36 +1,23 @@
-package users
+package state
 
 import (
 	"context"
 	"database/sql"
-	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"time"
-
-	_ "modernc.org/sqlite"
 )
 
-type StateStore struct {
+type UserRetentionStore struct {
 	db *sql.DB
 }
 
-func NewStateStore(path string) (*StateStore, error) {
-	if path == "" {
-		return nil, fmt.Errorf("state db path cannot be empty")
-	}
-
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("create state db directory: %w", err)
-	}
-
-	db, err := sql.Open("sqlite", path)
+func NewUserRetentionStore(path string) (*UserRetentionStore, error) {
+	db, err := OpenSQLite(path)
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite state db: %w", err)
+		return nil, err
 	}
 
-	store := &StateStore{db: db}
+	store := &UserRetentionStore{db: db}
 	if err := store.init(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -38,14 +25,14 @@ func NewStateStore(path string) (*StateStore, error) {
 	return store, nil
 }
 
-func (s *StateStore) Close() error {
+func (s *UserRetentionStore) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
 	return s.db.Close()
 }
 
-func (s *StateStore) TouchUsers(ctx context.Context, cluster string, usernames []string, seenAt time.Time) error {
+func (s *UserRetentionStore) TouchUsers(ctx context.Context, cluster string, usernames []string, seenAt time.Time) error {
 	if len(usernames) == 0 {
 		return nil
 	}
@@ -86,7 +73,7 @@ func (s *StateStore) TouchUsers(ctx context.Context, cluster string, usernames [
 	return nil
 }
 
-func (s *StateStore) EnsureUsers(ctx context.Context, cluster string, usernames []string, seenAt time.Time) error {
+func (s *UserRetentionStore) EnsureUsers(ctx context.Context, cluster string, usernames []string, seenAt time.Time) error {
 	if len(usernames) == 0 {
 		return nil
 	}
@@ -127,7 +114,7 @@ func (s *StateStore) EnsureUsers(ctx context.Context, cluster string, usernames 
 	return nil
 }
 
-func (s *StateStore) ListExpiredUsers(ctx context.Context, cluster string, cutoff time.Time) ([]string, error) {
+func (s *UserRetentionStore) ListExpiredUsers(ctx context.Context, cluster string, cutoff time.Time) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT username
 		FROM user_retention_state
@@ -153,7 +140,7 @@ func (s *StateStore) ListExpiredUsers(ctx context.Context, cluster string, cutof
 	return users, nil
 }
 
-func (s *StateStore) RemoveUsers(ctx context.Context, cluster string, usernames []string) error {
+func (s *UserRetentionStore) RemoveUsers(ctx context.Context, cluster string, usernames []string) error {
 	if len(usernames) == 0 {
 		return nil
 	}
@@ -191,7 +178,7 @@ func (s *StateStore) RemoveUsers(ctx context.Context, cluster string, usernames 
 	return nil
 }
 
-func (s *StateStore) init(ctx context.Context) error {
+func (s *UserRetentionStore) init(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS user_retention_state (
 			cluster_name TEXT NOT NULL,

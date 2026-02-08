@@ -47,7 +47,9 @@ func Sample(mode Mode) Config {
 			AgentDeregisterAfter:  2 * time.Minute,
 		},
 		MySQLSource: MySQLSourceConfig{
-			DSNTemplate:      "agent:agent@tcp(%s:%d)/mysql",
+			Username:         "agent",
+			Password:         "agent",
+			Database:         "mysql",
 			OperationTimeout: 3 * time.Second,
 		},
 		SQL: SQLConfig{

@@ -1,4 +1,4 @@
-package users
+package state
 
 import (
 	"context"
@@ -7,13 +7,13 @@ import (
 	"time"
 )
 
-func TestStateStoreRetentionLifecycle(t *testing.T) {
+func TestUserRetentionStoreLifecycle(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "users-state.db")
-	store, err := NewStateStore(path)
+	store, err := NewUserRetentionStore(path)
 	if err != nil {
-		t.Fatalf("new state store: %v", err)
+		t.Fatalf("new user retention store: %v", err)
 	}
 	defer store.Close()
 
