@@ -75,6 +75,7 @@ flowchart LR
 ### Query Rules
 
 - Parses KV policy payloads under `query_cache_prefix`.
+- Preferred KV layout is cluster-scoped: `<query_cache_prefix>/<cluster_name>/<rule_name>`.
 - Generates deterministic managed `rule_id` values.
 - Reconciles only agent-managed query rules (using managed comment prefix).
 
@@ -128,6 +129,10 @@ Key sections:
 - `promote`
 - `health`
 
+For health query probes:
+- `health.probe_targets.read_write_dsn` and `health.probe_targets.read_only_dsn` can be set to run probes against read-write/read-only data paths.
+- If probe target DSNs are not set, probes fall back to the ProxySQL admin SQL client.
+
 `consul.topology_kv_prefix` is watched at `<prefix>/<cluster_name>` to trigger server reconcile on orchestrator topology changes.
 
 Upstream DB Consul service metadata contract (required):
@@ -136,6 +141,7 @@ Upstream DB Consul service metadata contract (required):
 - `weight`
 - `max_connections`
 - `max_replication_lag` (mapped to `mysql_servers.max_replication_lag`)
+- `max_writers_in_group` (mapped to `mysql_replication_hostgroups.max_writers`)
 
 `mysql_source` supports either:
 - `username` + `password` (+ optional `database`, default `mysql`)
