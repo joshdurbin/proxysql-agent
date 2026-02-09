@@ -1,0 +1,53 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Unit tests
+        run: go test ./...
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run integration scenario suite
+        run: ./scripts/integration/run-scenarios.sh
+
+      - name: Run integration-tagged Go tests
+        env:
+          PROXYSQL_AGENT_TEST_ADMIN_DSN: agentadmin:agentadminpass@tcp(127.0.0.1:6032)/main
+        run: go test -tags=integration ./...
+
+      - name: Collect compose diagnostics on failure
+        if: failure()
+        run: |
+          docker compose -f test/integration/docker-compose.yml ps
+          docker compose -f test/integration/docker-compose.yml logs --no-color --tail=300 || true
+
+      - name: Tear down integration stack
+        if: always()
+        run: make integration-down

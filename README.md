@@ -190,6 +190,14 @@ Start stack:
 docker compose -f test/integration/docker-compose.yml up -d
 ```
 
+Run full assertion-based integration verification:
+
+```bash
+make integration-verify
+```
+
+The suite exits non-zero on any failed contract check (failover rebalance, consul maintenance handling, peer-aware connection limits, query rules, and user sync).
+
 ## Operational Docs
 
 - `docs/operations/proxysql-agent-migration-runbook.md`

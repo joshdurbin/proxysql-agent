@@ -1,0 +1,125 @@
+cluster_name: db-store-1
+upstream_service: db-store-1
+http_addr: ":18080"
+log_level: info
+readiness_require_sql: true
+
+consul:
+  enabled: true
+  address: "consul:8500"
+  token: "integration-token"
+  datacenter: ""
+  wait_time: 5s
+  error_backoff: 1s
+  topology_kv_prefix: "mysql/source"
+  agent_service_name: "proxysql-agent"
+  agent_peer_service: "proxysql-agent"
+  agent_service_id: ""
+  agent_service_address: "proxysql-agent"
+  agent_service_port: 18080
+  agent_service_check_path: "/healthz"
+  agent_prometheus_path: "/metrics"
+  agent_check_interval: 5s
+  agent_check_timeout: 2s
+  agent_deregister_after: 1m
+
+mysql_source:
+  username: "agent"
+  password: "agentpass"
+  database: "mysql"
+  operation_timeout: 3s
+
+sql:
+  driver: mysql
+  dsn: "agentadmin:agentadminpass@tcp(proxysql:6032)/main"
+  max_open_conns: 8
+  max_idle_conns: 8
+  conn_max_lifetime: 2m
+  operation_timeout: 3s
+  retry:
+    max_retries: 5
+    initial_backoff: 500ms
+    max_backoff: 5s
+    jitter: 100ms
+    ping_interval: 3s
+
+hostgroup_proliferation:
+  base_pair_start:
+    writer: 1
+    reader: 2
+  pair_increment: 2
+  services_pool: services
+  pools:
+    - name: services
+      writer_hostgroup: 1
+      reader_hostgroup: 2
+      max_connections: 300
+      role_rebalance: true
+      writer_weight: 1
+      reader_weight: 1000000
+      writer_max_replication_lag: 0
+      reader_max_replication_lag: 300
+      service_classes: ["services"]
+
+frontend_limits:
+  default_max_connections: 300
+  regex_rules:
+    - name: default
+      pattern: ".*"
+      max_connections: 300
+      default_hostgroup: 1
+
+lb_interfaces:
+  read_write: "127.0.0.1"
+  read_only: "127.0.0.2"
+
+lb_hostgroup_mapping:
+  read_write: 1
+  read_only: 2
+
+user_sync:
+  writer_priority: true
+
+server_sync:
+  disappearance_ttl: 10s
+
+sync_intervals:
+  service_watch_fallback: 5s
+  user_sync: 5s
+  full_reconcile: 10s
+
+query_cache_prefix: "proxysql/query-rules/by-db-cluster"
+
+promote:
+  save_to_disk: false
+  modules:
+    mysql_servers:
+      enabled: true
+      load_to_runtime: true
+      save_to_disk: false
+    mysql_replication_hostgroups:
+      enabled: true
+      load_to_runtime: true
+      save_to_disk: false
+    mysql_hostgroup_attributes:
+      enabled: true
+      load_to_runtime: true
+      save_to_disk: false
+    mysql_users:
+      enabled: true
+      load_to_runtime: true
+      save_to_disk: false
+    mysql_query_rules:
+      enabled: true
+      load_to_runtime: true
+      save_to_disk: false
+
+dry_run: false
+
+health:
+  config_staleness_threshold: 30s
+  fail_on_local_consul_maintenance: true
+  query_probes: []
+  probe_targets:
+    read_write_dsn: ""
+    read_only_dsn: ""

@@ -122,7 +122,7 @@ func (q *Queries) ListRuntimeMySQLServers(ctx context.Context) ([]RuntimeMysqlSe
 }
 
 const upsertMainMySQLServer = `-- name: UpsertMainMySQLServer :exec
-INSERT INTO mysql_servers (
+REPLACE INTO mysql_servers (
   hostgroup_id,
   hostname,
   port,
@@ -135,13 +135,6 @@ INSERT INTO mysql_servers (
 ) VALUES (
   ?, ?, ?, ?, ?, ?, ?, ?, ?
 )
-ON DUPLICATE KEY UPDATE
-  status = VALUES(status),
-  weight = VALUES(weight),
-  max_connections = VALUES(max_connections),
-  max_replication_lag = VALUES(max_replication_lag),
-  use_ssl = VALUES(use_ssl),
-  comment = VALUES(comment)
 `
 
 type UpsertMainMySQLServerParams struct {

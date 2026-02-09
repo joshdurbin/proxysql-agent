@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	mysql "github.com/go-sql-driver/mysql"
 	"github.com/rs/zerolog"
 )
 
@@ -97,6 +97,8 @@ type Client struct {
 var _ Service = (*Client)(nil)
 
 func New(cfg Config, logger zerolog.Logger) (*Client, error) {
+	cfg = normalizeConfig(cfg)
+
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -472,4 +474,22 @@ func sleepContext(ctx context.Context, duration time.Duration) bool {
 
 func (c Config) String() string {
 	return fmt.Sprintf("driver=%s, max_open=%d, max_idle=%d", c.Driver, c.MaxOpenConns, c.MaxIdleConns)
+}
+
+func normalizeConfig(cfg Config) Config {
+	if strings.EqualFold(strings.TrimSpace(cfg.Driver), "mysql") && strings.TrimSpace(cfg.DSN) != "" {
+		cfg.DSN = normalizeMySQLDSN(cfg.DSN)
+	}
+	return cfg
+}
+
+func normalizeMySQLDSN(dsn string) string {
+	parsed, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		return dsn
+	}
+	if !parsed.InterpolateParams {
+		parsed.InterpolateParams = true
+	}
+	return parsed.FormatDSN()
 }

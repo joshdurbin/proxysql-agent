@@ -224,8 +224,7 @@ func serverRowsEqual(current proxysqlsqlc.MysqlServer, desired proxysqlsqlc.Upse
 }
 
 func replicationRowsEqual(current proxysqlsqlc.MysqlReplicationHostgroup, desired proxysqlsqlc.UpsertMainMySQLReplicationHostgroupParams) bool {
-	return current.MaxWriters == desired.MaxWriters &&
-		current.CheckType == desired.CheckType &&
+	return current.CheckType == desired.CheckType &&
 		current.Comment == desired.Comment
 }
 

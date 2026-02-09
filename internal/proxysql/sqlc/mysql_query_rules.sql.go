@@ -125,7 +125,7 @@ func (q *Queries) ListRuntimeMySQLQueryRules(ctx context.Context) ([]RuntimeMysq
 }
 
 const upsertMainMySQLQueryRule = `-- name: UpsertMainMySQLQueryRule :exec
-INSERT INTO mysql_query_rules (
+REPLACE INTO mysql_query_rules (
   rule_id,
   active,
   username,
@@ -140,17 +140,6 @@ INSERT INTO mysql_query_rules (
 ) VALUES (
   ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
 )
-ON DUPLICATE KEY UPDATE
-  active = VALUES(active),
-  username = VALUES(username),
-  schemaname = VALUES(schemaname),
-  proxy_addr = VALUES(proxy_addr),
-  digest = VALUES(digest),
-  match_digest = VALUES(match_digest),
-  destination_hostgroup = VALUES(destination_hostgroup),
-  cache_ttl = VALUES(cache_ttl),
-  apply = VALUES(apply),
-  comment = VALUES(comment)
 `
 
 type UpsertMainMySQLQueryRuleParams struct {

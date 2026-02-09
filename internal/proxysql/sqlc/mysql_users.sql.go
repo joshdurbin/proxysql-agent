@@ -117,7 +117,7 @@ func (q *Queries) ListRuntimeMySQLUsers(ctx context.Context) ([]RuntimeMysqlUser
 }
 
 const upsertMainMySQLUser = `-- name: UpsertMainMySQLUser :exec
-INSERT INTO mysql_users (
+REPLACE INTO mysql_users (
   username,
   backend,
   password,
@@ -129,13 +129,6 @@ INSERT INTO mysql_users (
 ) VALUES (
   ?, ?, ?, ?, ?, ?, ?, ?
 )
-ON DUPLICATE KEY UPDATE
-  password = VALUES(password),
-  active = VALUES(active),
-  frontend = VALUES(frontend),
-  default_hostgroup = VALUES(default_hostgroup),
-  default_schema = VALUES(default_schema),
-  max_connections = VALUES(max_connections)
 `
 
 type UpsertMainMySQLUserParams struct {

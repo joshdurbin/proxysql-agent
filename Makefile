@@ -72,8 +72,11 @@ integration-down: ## Stop Docker integration environment and remove volumes.
 	@$(COMPOSE_BIN) -f $(COMPOSE_FILE) down -v
 
 .PHONY: integration-scenarios
-integration-scenarios: ## Run integration scenario script.
+integration-scenarios: ## Run assertion-based integration scenario suite.
 	./scripts/integration/run-scenarios.sh
+
+.PHONY: integration-verify
+integration-verify: integration-scenarios ## Alias for full integration verification.
 
 .PHONY: clean
 clean: ## Remove local build artifacts.

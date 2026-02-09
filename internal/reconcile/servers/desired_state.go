@@ -59,7 +59,6 @@ func BuildDesiredStateWithPeerCount(clusterName string, nodes []consulwatch.Serv
 		replication := proxysqlsqlc.UpsertMainMySQLReplicationHostgroupParams{
 			WriterHostgroup: int32(pool.WriterHostgroup),
 			ReaderHostgroup: int32(pool.ReaderHostgroup),
-			MaxWriters:      int32(maxWriters),
 			CheckType:       checkType,
 			Comment:         fmt.Sprintf("%s-%s", clusterName, pool.Name),
 		}
@@ -78,7 +77,7 @@ func BuildDesiredStateWithPeerCount(clusterName string, nodes []consulwatch.Serv
 
 		writerAttr := proxysqlsqlc.UpsertMainMySQLHostgroupAttributeParams{
 			HostgroupID:         int32(pool.WriterHostgroup),
-			MaxNumOnlineServers: sql.NullInt32{Int32: 1, Valid: true},
+			MaxNumOnlineServers: sql.NullInt32{Int32: int32(maxWriters), Valid: true},
 			InitConnect:         nullString(pool.InitConnect),
 		}
 		if _, exists := attrSeen[writerAttr.HostgroupID]; !exists {

@@ -25,7 +25,7 @@ FROM runtime_mysql_users
 ORDER BY username, backend;
 
 -- name: UpsertMainMySQLUser :exec
-INSERT INTO mysql_users (
+REPLACE INTO mysql_users (
   username,
   backend,
   password,
@@ -36,14 +36,7 @@ INSERT INTO mysql_users (
   max_connections
 ) VALUES (
   ?, ?, ?, ?, ?, ?, ?, ?
-)
-ON DUPLICATE KEY UPDATE
-  password = VALUES(password),
-  active = VALUES(active),
-  frontend = VALUES(frontend),
-  default_hostgroup = VALUES(default_hostgroup),
-  default_schema = VALUES(default_schema),
-  max_connections = VALUES(max_connections);
+);
 
 -- name: DeleteMainMySQLUser :exec
 DELETE FROM mysql_users

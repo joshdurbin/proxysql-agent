@@ -27,7 +27,7 @@ FROM runtime_mysql_servers
 ORDER BY hostgroup_id, hostname, port;
 
 -- name: UpsertMainMySQLServer :exec
-INSERT INTO mysql_servers (
+REPLACE INTO mysql_servers (
   hostgroup_id,
   hostname,
   port,
@@ -39,14 +39,7 @@ INSERT INTO mysql_servers (
   comment
 ) VALUES (
   ?, ?, ?, ?, ?, ?, ?, ?, ?
-)
-ON DUPLICATE KEY UPDATE
-  status = VALUES(status),
-  weight = VALUES(weight),
-  max_connections = VALUES(max_connections),
-  max_replication_lag = VALUES(max_replication_lag),
-  use_ssl = VALUES(use_ssl),
-  comment = VALUES(comment);
+);
 
 -- name: DeleteMainMySQLServer :exec
 DELETE FROM mysql_servers

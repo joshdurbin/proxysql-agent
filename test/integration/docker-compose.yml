@@ -82,7 +82,7 @@ services:
       - proxysql-agent-int
 
   proxysql:
-    image: proxysql/proxysql:2.6.5
+    image: proxysql/proxysql:2.7.2
     ports:
       - "6032:6032"
       - "6033:6033"
@@ -94,7 +94,31 @@ services:
       - mysql-writer
       - mysql-replica-1
       - mysql-replica-2
+      - mysql-replication-bootstrap
+
+  proxysql-agent:
+    image: golang:1.24.0
+    working_dir: /workspace
+    command: ["/bin/sh", "-lc", "PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH; go run ./cmd/proxysql-agent agent --config /workspace/test/integration/proxysql-agent.yaml"]
+    volumes:
+      - ../..:/workspace
+      - proxysql-agent-go-mod:/go/pkg/mod
+      - proxysql-agent-go-build:/root/.cache/go-build
+    ports:
+      - "18080:18080"
+    networks:
+      - proxysql-agent-int
+    depends_on:
+      - consul
+      - proxysql
+      - mysql-writer
+      - mysql-replica-1
+      - mysql-replica-2
 
 networks:
   proxysql-agent-int:
     driver: bridge
+
+volumes:
+  proxysql-agent-go-mod:
+  proxysql-agent-go-build:

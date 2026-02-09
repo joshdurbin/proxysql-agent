@@ -104,19 +104,22 @@ func TestBuildDesiredState(t *testing.T) {
 	if got, want := desired.ReplicationHostgroups[0].CheckType, "read_only"; got != want {
 		t.Fatalf("check_type mismatch: got %q want %q", got, want)
 	}
-	if got, want := desired.ReplicationHostgroups[0].MaxWriters, int32(2); got != want {
-		t.Fatalf("max_writers mismatch: got %d want %d", got, want)
-	}
 
 	foundRG1Reader := false
+	foundServicesWriterAttr := false
 	for _, row := range desired.HostgroupAttributes {
 		if row.HostgroupID == 6 && row.InitConnect.Valid && strings.Contains(row.InitConnect.String, "RESOURCE GROUP rg1") {
 			foundRG1Reader = true
-			break
+		}
+		if row.HostgroupID == 1 && row.MaxNumOnlineServers.Valid && row.MaxNumOnlineServers.Int32 == 2 {
+			foundServicesWriterAttr = true
 		}
 	}
 	if !foundRG1Reader {
 		t.Fatal("expected reader hostgroup attribute with init_connect for rg1 pool")
+	}
+	if !foundServicesWriterAttr {
+		t.Fatal("expected services writer hostgroup max_num_online_servers=2 derived from max_writers_in_group metadata")
 	}
 
 	maintenanceRows := 0
