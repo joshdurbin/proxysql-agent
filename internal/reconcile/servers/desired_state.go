@@ -44,6 +44,7 @@ func BuildDesiredStateWithPeerCount(clusterName string, nodes []consulwatch.Serv
 	activeNodes := filterActiveNodes(clusterName, nodes)
 
 	checkType := inferCheckType(activeNodes)
+	maxWriters := inferMaxWriters(activeNodes)
 	desired := DesiredState{
 		Servers:               make([]proxysqlsqlc.UpsertMainMySQLServerParams, 0, len(activeNodes)*len(proliferation.Pools)),
 		ReplicationHostgroups: make([]proxysqlsqlc.UpsertMainMySQLReplicationHostgroupParams, 0, len(proliferation.Pools)),
@@ -58,6 +59,7 @@ func BuildDesiredStateWithPeerCount(clusterName string, nodes []consulwatch.Serv
 		replication := proxysqlsqlc.UpsertMainMySQLReplicationHostgroupParams{
 			WriterHostgroup: int32(pool.WriterHostgroup),
 			ReaderHostgroup: int32(pool.ReaderHostgroup),
+			MaxWriters:      int32(maxWriters),
 			CheckType:       checkType,
 			Comment:         fmt.Sprintf("%s-%s", clusterName, pool.Name),
 		}
@@ -159,6 +161,19 @@ func inferCheckType(nodes []consulwatch.ServiceNode) string {
 		}
 	}
 	return "read_only"
+}
+
+func inferMaxWriters(nodes []consulwatch.ServiceNode) int {
+	maxWriters := 1
+	for _, node := range nodes {
+		if node.Metadata.MaxWritersInGroup > maxWriters {
+			maxWriters = node.Metadata.MaxWritersInGroup
+		}
+	}
+	if maxWriters <= 0 {
+		return 1
+	}
+	return maxWriters
 }
 
 func displayNodeName(node consulwatch.ServiceNode) string {

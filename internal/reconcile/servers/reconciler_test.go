@@ -351,3 +351,114 @@ func TestApplyRuntimeRolePoliciesNoopWithoutPolicies(t *testing.T) {
 		t.Fatalf("weight changed unexpectedly: got %d want %d", got, want)
 	}
 }
+
+func TestApplyRuntimeRolePoliciesSeedsWriterRowsWhenRuntimeWriterMissing(t *testing.T) {
+	t.Parallel()
+
+	reconciler := &Reconciler{
+		logger: zerolog.Nop(),
+	}
+
+	current := CurrentState{
+		RuntimeServers: []proxysqlsqlc.RuntimeMysqlServer{
+			{
+				HostgroupID:       2,
+				Hostname:          "10.0.0.1",
+				Port:              3306,
+				Status:            "ONLINE",
+				Weight:            100,
+				MaxConnections:    300,
+				MaxReplicationLag: 5,
+				UseSsl:            0,
+				Comment:           "db-a-services",
+			},
+			{
+				HostgroupID:       2,
+				Hostname:          "10.0.0.2",
+				Port:              3306,
+				Status:            "ONLINE",
+				Weight:            100,
+				MaxConnections:    300,
+				MaxReplicationLag: 5,
+				UseSsl:            0,
+				Comment:           "db-b-services",
+			},
+		},
+	}
+
+	desired := DesiredState{
+		Servers: []proxysqlsqlc.UpsertMainMySQLServerParams{
+			{
+				HostgroupID:       2,
+				Hostname:          "10.0.0.1",
+				Port:              3306,
+				Status:            "ONLINE",
+				Weight:            100,
+				MaxConnections:    300,
+				MaxReplicationLag: 5,
+				UseSsl:            0,
+				Comment:           "db-a-services",
+			},
+			{
+				HostgroupID:       2,
+				Hostname:          "10.0.0.2",
+				Port:              3306,
+				Status:            "ONLINE",
+				Weight:            100,
+				MaxConnections:    300,
+				MaxReplicationLag: 5,
+				UseSsl:            0,
+				Comment:           "db-b-services",
+			},
+		},
+		ReplicationHostgroups: []proxysqlsqlc.UpsertMainMySQLReplicationHostgroupParams{
+			{
+				WriterHostgroup: 1,
+				ReaderHostgroup: 2,
+			},
+		},
+		RolePolicies: map[replicationHostgroupKey]RolePolicy{
+			{
+				WriterHostgroup: 1,
+				ReaderHostgroup: 2,
+			}: {
+				WriterWeight:            1,
+				ReaderWeight:            1000000,
+				WriterMaxReplicationLag: 0,
+				ReaderMaxReplicationLag: 300,
+			},
+		},
+	}
+
+	result := reconciler.applyRuntimeRolePolicies(current, desired)
+	byKey := make(map[serverKey]proxysqlsqlc.UpsertMainMySQLServerParams, len(result.Servers))
+	for _, row := range result.Servers {
+		byKey[serverKey{HostgroupID: row.HostgroupID, Hostname: row.Hostname, Port: row.Port}] = row
+	}
+
+	if got, want := len(result.Servers), 4; got != want {
+		t.Fatalf("server count mismatch: got %d want %d", got, want)
+	}
+
+	writerA, ok := byKey[serverKey{HostgroupID: 1, Hostname: "10.0.0.1", Port: 3306}]
+	if !ok {
+		t.Fatal("expected seeded writer row for node 10.0.0.1")
+	}
+	if got, want := writerA.Weight, int32(1); got != want {
+		t.Fatalf("writer weight mismatch for node 10.0.0.1: got %d want %d", got, want)
+	}
+	if got, want := writerA.MaxReplicationLag, int32(0); got != want {
+		t.Fatalf("writer max_replication_lag mismatch for node 10.0.0.1: got %d want %d", got, want)
+	}
+
+	writerB, ok := byKey[serverKey{HostgroupID: 1, Hostname: "10.0.0.2", Port: 3306}]
+	if !ok {
+		t.Fatal("expected seeded writer row for node 10.0.0.2")
+	}
+	if got, want := writerB.Weight, int32(1); got != want {
+		t.Fatalf("writer weight mismatch for node 10.0.0.2: got %d want %d", got, want)
+	}
+	if got, want := writerB.MaxReplicationLag, int32(0); got != want {
+		t.Fatalf("writer max_replication_lag mismatch for node 10.0.0.2: got %d want %d", got, want)
+	}
+}

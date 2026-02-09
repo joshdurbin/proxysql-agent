@@ -48,20 +48,52 @@ func ParseKVPolicies(prefix, clusterName string, pairs []consulwatch.KVPair) (De
 
 	desired := DesiredState{Rules: make([]proxysqlsqlc.UpsertMainMySQLQueryRuleParams, 0, len(pairs))}
 	assigned := make(map[int32]string, len(pairs))
+	type candidatePair struct {
+		key      string
+		relative string
+		value    string
+	}
+	candidates := make([]candidatePair, 0, len(pairs))
+	hasClusterScoped := false
 
 	for _, pair := range pairs {
 		key := strings.TrimSpace(pair.Key)
 		if key == "" {
 			continue
 		}
-		if !strings.HasPrefix(key, prefix) {
+		relative, ok := relativePolicyKey(prefix, key)
+		if !ok {
 			continue
 		}
 		payload := strings.TrimSpace(string(pair.Value))
 		if payload == "" {
 			continue
 		}
+		if keyBelongsToClusterScope(relative, clusterName) {
+			hasClusterScoped = true
+		}
+		candidates = append(candidates, candidatePair{
+			key:      key,
+			relative: relative,
+			value:    payload,
+		})
+	}
 
+	for _, candidate := range candidates {
+		key := candidate.key
+		relative := candidate.relative
+		if hasClusterScoped {
+			_, scoped, valid := resolvePolicyScope(relative, clusterName)
+			if !valid || !scoped {
+				continue
+			}
+		} else {
+			if strings.Contains(relative, "/") {
+				continue
+			}
+		}
+
+		payload := candidate.value
 		var policy PolicyRule
 		if err := yaml.Unmarshal([]byte(payload), &policy); err != nil {
 			return DesiredState{}, fmt.Errorf("parse query rule policy %q: %w", key, err)
@@ -109,6 +141,41 @@ func ParseKVPolicies(prefix, clusterName string, pairs []consulwatch.KVPair) (De
 	})
 
 	return desired, nil
+}
+
+func relativePolicyKey(prefix, key string) (string, bool) {
+	if !strings.HasPrefix(key, prefix) {
+		return "", false
+	}
+	relative := strings.TrimPrefix(key, prefix)
+	relative = strings.TrimPrefix(relative, "/")
+	relative = strings.TrimSpace(relative)
+	if relative == "" {
+		return "", false
+	}
+	return relative, true
+}
+
+func keyBelongsToClusterScope(relative, clusterName string) bool {
+	_, scoped, valid := resolvePolicyScope(relative, clusterName)
+	return scoped && valid
+}
+
+func resolvePolicyScope(relative, clusterName string) (string, bool, bool) {
+	parts := strings.SplitN(relative, "/", 2)
+	if len(parts) == 1 {
+		return strings.TrimSpace(parts[0]), false, strings.TrimSpace(parts[0]) != ""
+	}
+
+	scope := strings.TrimSpace(parts[0])
+	if scope != clusterName {
+		return "", true, false
+	}
+	name := strings.TrimSpace(parts[1])
+	if name == "" {
+		return "", true, false
+	}
+	return name, true, true
 }
 
 func managedComment(clusterName, key, userComment string) string {

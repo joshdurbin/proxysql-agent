@@ -45,6 +45,7 @@ func TestBuildDesiredState(t *testing.T) {
 				MaxConnections:    300,
 				MaxReplicationLag: 5,
 				CheckType:         "read_only",
+				MaxWritersInGroup: 2,
 			},
 		},
 		{
@@ -102,6 +103,9 @@ func TestBuildDesiredState(t *testing.T) {
 
 	if got, want := desired.ReplicationHostgroups[0].CheckType, "read_only"; got != want {
 		t.Fatalf("check_type mismatch: got %q want %q", got, want)
+	}
+	if got, want := desired.ReplicationHostgroups[0].MaxWriters, int32(2); got != want {
+		t.Fatalf("max_writers mismatch: got %d want %d", got, want)
 	}
 
 	foundRG1Reader := false

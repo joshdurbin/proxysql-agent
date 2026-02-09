@@ -300,6 +300,27 @@ func (r *Reconciler) applyRuntimeRolePolicies(current CurrentState, desired Desi
 
 		writerRows := runtimeOnlineByHostgroup[pair.WriterHostgroup]
 		if len(writerRows) == 0 {
+			readerSnapshot := append([]proxysqlsqlc.UpsertMainMySQLServerParams(nil), desired.Servers...)
+			for _, readerDesired := range readerSnapshot {
+				if readerDesired.HostgroupID != pair.ReaderHostgroup {
+					continue
+				}
+				writerKey := serverKey{
+					HostgroupID: pair.WriterHostgroup,
+					Hostname:    readerDesired.Hostname,
+					Port:        readerDesired.Port,
+				}
+				writerIdx, foundWriter := desiredIndex[writerKey]
+				if !foundWriter {
+					writerClone := readerDesired
+					writerClone.HostgroupID = pair.WriterHostgroup
+					desired.Servers = append(desired.Servers, writerClone)
+					writerIdx = len(desired.Servers) - 1
+					desiredIndex[writerKey] = writerIdx
+				}
+				desired.Servers[writerIdx].Weight = policy.WriterWeight
+				desired.Servers[writerIdx].MaxReplicationLag = policy.WriterMaxReplicationLag
+			}
 			continue
 		}
 		activeWriter := writerRows[0]

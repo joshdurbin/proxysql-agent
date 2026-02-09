@@ -81,3 +81,51 @@ func TestParseKVPoliciesRejectsInvalidSelector(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestParseKVPoliciesPrefersClusterScopedKeysWhenPresent(t *testing.T) {
+	t.Parallel()
+
+	pairs := []consulwatch.KVPair{
+		{
+			Key: "proxysql/query-rules/by-db-cluster/db-store-1/rule-a",
+			Value: []byte(`
+active: true
+match_digest: "^SELECT 1"
+destination_hostgroup: 2
+apply: true
+`),
+		},
+		{
+			Key: "proxysql/query-rules/by-db-cluster/db-store-2/rule-b",
+			Value: []byte(`
+active: true
+match_digest: "^SELECT 2"
+destination_hostgroup: 4
+apply: true
+`),
+		},
+		{
+			Key: "proxysql/query-rules/by-db-cluster/legacy-flat",
+			Value: []byte(`
+active: true
+match_digest: "^SELECT 3"
+destination_hostgroup: 6
+apply: true
+`),
+		},
+	}
+
+	desired, err := ParseKVPolicies("proxysql/query-rules/by-db-cluster", "db-store-1", pairs)
+	if err != nil {
+		t.Fatalf("parse query rules: %v", err)
+	}
+	if got, want := len(desired.Rules), 1; got != want {
+		t.Fatalf("rule count mismatch: got %d want %d", got, want)
+	}
+	if got, want := desired.Rules[0].DestinationHostgroup.Int32, int32(2); got != want {
+		t.Fatalf("destination hostgroup mismatch: got %d want %d", got, want)
+	}
+	if !strings.Contains(desired.Rules[0].Comment, "db-store-1/rule-a") {
+		t.Fatalf("unexpected managed comment: %q", desired.Rules[0].Comment)
+	}
+}

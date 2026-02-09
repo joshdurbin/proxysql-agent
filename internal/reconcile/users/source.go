@@ -28,6 +28,7 @@ type MySQLSource struct {
 	dsnTemplate      string
 	operationTimeout time.Duration
 	logger           zerolog.Logger
+	writerProbe      func(context.Context, mysqlsource.Node) (bool, error)
 }
 
 func NewMySQLSource(dsnTemplate string, operationTimeout time.Duration, logger zerolog.Logger) (*MySQLSource, error) {
@@ -45,6 +46,7 @@ func NewMySQLSource(dsnTemplate string, operationTimeout time.Duration, logger z
 		dsnTemplate:      template,
 		operationTimeout: operationTimeout,
 		logger:           logger,
+		writerProbe:      nil,
 	}, nil
 }
 
@@ -55,7 +57,7 @@ func (s *MySQLSource) FetchUsers(ctx context.Context, nodes []mysqlsource.Node, 
 
 	ordered := orderedNodes(nodes)
 	if writerPriority {
-		s.logger.Debug().Msg("writer_priority requested but topology probing is disabled; using deterministic mysql node order")
+		ordered = s.prioritizeWriterNodes(ctx, ordered)
 	}
 
 	var lastErr error
@@ -149,16 +151,70 @@ func (s *MySQLSource) fetchUsersFromNode(ctx context.Context, node mysqlsource.N
 	return users, nil
 }
 
+func (s *MySQLSource) prioritizeWriterNodes(ctx context.Context, nodes []mysqlsource.Node) []mysqlsource.Node {
+	writers := make([]mysqlsource.Node, 0, len(nodes))
+	unknown := make([]mysqlsource.Node, 0, len(nodes))
+	readers := make([]mysqlsource.Node, 0, len(nodes))
+
+	for _, node := range nodes {
+		writable, err := s.nodeIsWritable(ctx, node)
+		if err != nil {
+			s.logger.Warn().Err(err).Str("node", node.Key()).Msg("failed to probe mysql node read_only status for writer priority")
+			unknown = append(unknown, node)
+			continue
+		}
+		if writable {
+			writers = append(writers, node)
+			continue
+		}
+		readers = append(readers, node)
+	}
+
+	ordered := make([]mysqlsource.Node, 0, len(nodes))
+	ordered = append(ordered, writers...)
+	ordered = append(ordered, unknown...)
+	ordered = append(ordered, readers...)
+	return ordered
+}
+
+func (s *MySQLSource) nodeIsWritable(ctx context.Context, node mysqlsource.Node) (bool, error) {
+	if s.writerProbe != nil {
+		return s.writerProbe(ctx, node)
+	}
+
+	dsn := fmt.Sprintf(s.dsnTemplate, node.Address, node.Port)
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+
+	probeCtx, cancel := context.WithTimeout(ctx, s.operationTimeout)
+	defer cancel()
+
+	var readOnly int
+	if err := db.QueryRowContext(probeCtx, "SELECT @@GLOBAL.read_only").Scan(&readOnly); err != nil {
+		return false, err
+	}
+	return readOnly == 0, nil
+}
+
 func hostPriority(host string) int {
 	host = strings.TrimSpace(strings.ToLower(host))
 	switch host {
+	case "":
+		return 1000
 	case "%":
-		return 0
+		return 300
 	case "localhost":
-		return 1
-	default:
-		return 2
+		return 50
+	case "127.0.0.1", "::1":
+		return 40
 	}
+	if strings.ContainsAny(host, "%_") {
+		return 200
+	}
+	return 0
 }
 
 func orderedNodes(nodes []mysqlsource.Node) []mysqlsource.Node {

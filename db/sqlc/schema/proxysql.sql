@@ -29,6 +29,7 @@ CREATE TABLE runtime_mysql_servers (
 CREATE TABLE mysql_replication_hostgroups (
   writer_hostgroup INT NOT NULL,
   reader_hostgroup INT NOT NULL,
+  max_writers INT NOT NULL,
   check_type VARCHAR(32) NOT NULL,
   comment VARCHAR(255) NOT NULL,
   PRIMARY KEY (writer_hostgroup, reader_hostgroup)
@@ -37,6 +38,7 @@ CREATE TABLE mysql_replication_hostgroups (
 CREATE TABLE runtime_mysql_replication_hostgroups (
   writer_hostgroup INT NOT NULL,
   reader_hostgroup INT NOT NULL,
+  max_writers INT NOT NULL,
   check_type VARCHAR(32) NOT NULL,
   comment VARCHAR(255) NOT NULL,
   PRIMARY KEY (writer_hostgroup, reader_hostgroup)

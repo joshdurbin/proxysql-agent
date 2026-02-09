@@ -28,6 +28,7 @@ const listMainMySQLReplicationHostgroups = `-- name: ListMainMySQLReplicationHos
 SELECT
   writer_hostgroup,
   reader_hostgroup,
+  max_writers,
   check_type,
   comment
 FROM mysql_replication_hostgroups
@@ -46,6 +47,7 @@ func (q *Queries) ListMainMySQLReplicationHostgroups(ctx context.Context) ([]Mys
 		if err := rows.Scan(
 			&i.WriterHostgroup,
 			&i.ReaderHostgroup,
+			&i.MaxWriters,
 			&i.CheckType,
 			&i.Comment,
 		); err != nil {
@@ -66,6 +68,7 @@ const listRuntimeMySQLReplicationHostgroups = `-- name: ListRuntimeMySQLReplicat
 SELECT
   writer_hostgroup,
   reader_hostgroup,
+  max_writers,
   check_type,
   comment
 FROM runtime_mysql_replication_hostgroups
@@ -84,6 +87,7 @@ func (q *Queries) ListRuntimeMySQLReplicationHostgroups(ctx context.Context) ([]
 		if err := rows.Scan(
 			&i.WriterHostgroup,
 			&i.ReaderHostgroup,
+			&i.MaxWriters,
 			&i.CheckType,
 			&i.Comment,
 		); err != nil {
@@ -104,12 +108,14 @@ const upsertMainMySQLReplicationHostgroup = `-- name: UpsertMainMySQLReplication
 INSERT INTO mysql_replication_hostgroups (
   writer_hostgroup,
   reader_hostgroup,
+  max_writers,
   check_type,
   comment
 ) VALUES (
-  ?, ?, ?, ?
+  ?, ?, ?, ?, ?
 )
 ON DUPLICATE KEY UPDATE
+  max_writers = VALUES(max_writers),
   check_type = VALUES(check_type),
   comment = VALUES(comment)
 `
@@ -117,6 +123,7 @@ ON DUPLICATE KEY UPDATE
 type UpsertMainMySQLReplicationHostgroupParams struct {
 	WriterHostgroup int32  `json:"writer_hostgroup"`
 	ReaderHostgroup int32  `json:"reader_hostgroup"`
+	MaxWriters      int32  `json:"max_writers"`
 	CheckType       string `json:"check_type"`
 	Comment         string `json:"comment"`
 }
@@ -125,6 +132,7 @@ func (q *Queries) UpsertMainMySQLReplicationHostgroup(ctx context.Context, arg U
 	_, err := q.db.ExecContext(ctx, upsertMainMySQLReplicationHostgroup,
 		arg.WriterHostgroup,
 		arg.ReaderHostgroup,
+		arg.MaxWriters,
 		arg.CheckType,
 		arg.Comment,
 	)

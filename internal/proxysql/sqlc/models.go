@@ -31,6 +31,7 @@ type MysqlQueryRule struct {
 type MysqlReplicationHostgroup struct {
 	WriterHostgroup int32  `json:"writer_hostgroup"`
 	ReaderHostgroup int32  `json:"reader_hostgroup"`
+	MaxWriters      int32  `json:"max_writers"`
 	CheckType       string `json:"check_type"`
 	Comment         string `json:"comment"`
 }
@@ -81,6 +82,7 @@ type RuntimeMysqlQueryRule struct {
 type RuntimeMysqlReplicationHostgroup struct {
 	WriterHostgroup int32  `json:"writer_hostgroup"`
 	ReaderHostgroup int32  `json:"reader_hostgroup"`
+	MaxWriters      int32  `json:"max_writers"`
 	CheckType       string `json:"check_type"`
 	Comment         string `json:"comment"`
 }

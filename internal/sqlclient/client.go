@@ -151,10 +151,10 @@ func (c *Client) WithTx(ctx context.Context, operation string, fn func(context.C
 	}
 
 	return c.withRetry(ctx, opName, func(runCtx context.Context, db *sql.DB) error {
-		beginCtx, cancel := context.WithTimeout(runCtx, c.cfg.OperationTimeout)
+		opCtx, cancel := context.WithTimeout(runCtx, c.cfg.OperationTimeout)
 		defer cancel()
 
-		tx, err := db.BeginTx(beginCtx, nil)
+		tx, err := db.BeginTx(opCtx, nil)
 		if err != nil {
 			return err
 		}
@@ -166,7 +166,10 @@ func (c *Client) WithTx(ctx context.Context, operation string, fn func(context.C
 			}
 		}()
 
-		if err := fn(runCtx, tx); err != nil {
+		if err := fn(opCtx, tx); err != nil {
+			return err
+		}
+		if err := opCtx.Err(); err != nil {
 			return err
 		}
 
