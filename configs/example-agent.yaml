@@ -151,8 +151,6 @@ frontend_limits:
       default_hostgroup: 1
 
 user_sync:
-  retention_ttl: 24h
-  state_db_path: "/var/lib/proxysql-agent/users-state.db"
   writer_priority: true
 
 server_sync:

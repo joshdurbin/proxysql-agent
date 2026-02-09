@@ -2,7 +2,6 @@ package users
 
 import (
 	"testing"
-	"time"
 
 	"github.com/joshdurbin/proxysql-agent/internal/config"
 )
@@ -37,8 +36,6 @@ func TestBuildPolicyResolve(t *testing.T) {
 			UsernamePatterns: []string{"^storeuser_.*$"},
 		},
 	}
-	cfg.UserSync.RetentionTTL = 24 * time.Hour
-
 	policy, err := BuildPolicy(cfg)
 	if err != nil {
 		t.Fatalf("build policy: %v", err)

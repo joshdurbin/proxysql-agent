@@ -58,7 +58,7 @@ User decisions captured (2026-02-07):
 - MySQL user source is MySQL 8.0.40 default system user tables.
 - `mysql_replication_hostgroups.check_type` behavior should match current sample configuration (`read_only`) unless explicitly changed later.
 - Hostgroup proliferation strategy should be statically defined in proxysql-agent configuration.
-- User deletion should support configurable retention windows (grace period) before final removal from ProxySQL.
+- User deletion should reflect MySQL source-of-truth immediately (no local retention cache).
 - User sync should prioritize state observed from the active MySQL writer node.
 - Current startup uses ProxySQL `--initial`; rollout should include transition toward durable ProxySQL state without `--initial` once agent reconciliation is proven.
 
@@ -101,7 +101,6 @@ Optional utility subcommands:
 - `internal/reconcile`: desired-state builders + diff + apply planners.
 - `internal/metrics`: Prometheus counters/histograms/gauges.
 - `internal/health`: health evaluators for LB probing (config-staleness and sample-query probes).
-- `internal/state`: local ephemeral durable store for retention windows (SQLite).
 
 ### 5.3 Desired-state model
 Desired state should be explicit structs and hashable for idempotency:
@@ -150,8 +149,6 @@ Policy config (file or env):
 - `lb_hostgroup_mapping` (explicit odd/even pair mapping, writer/read-write odd IDs and reader even IDs)
 - `frontend_limits.default_max_connections`
 - `frontend_limits.regex_rules[]` (regex + max connections + default hostgroup override)
-- `user_sync.retention_ttl` (grace window before deleting users not found in source)
-- `user_sync.state_db_path` (SQLite path for retention bookkeeping)
 - `user_sync.writer_priority` (must prefer active writer node as source)
 - `sync_intervals` (service watch fallback, user sync, full reconcile)
 - `query_cache` policy source path/prefix
@@ -285,8 +282,7 @@ Acceptance:
 Deliverables:
 - Source-of-truth user fetch from MySQL 8.0.40 system tables.
 - Mapping rules to ProxySQL `mysql_users` including default/regex policy overlays.
-- Safe upsert/deactivate logic with configurable retention grace period.
-- SQLite-backed local retention state tracking keyed by username/source-cluster.
+- Safe upsert/delete logic that immediately reflects source-of-truth changes.
 Acceptance:
 - New/changed/removed users in MySQL are reflected in ProxySQL with bounded lag.
 
@@ -329,10 +325,9 @@ Acceptance:
 4. Create dedicated ProxySQL admin credential for agent writes (scoped operationally, rotated via secret manager).
 5. Add network policy/firewall rules from ProxySQL hosts to all upstream DB nodes for probe + user sync.
 6. Deploy agent service unit (systemd/Kubernetes) with restart policies and resource limits.
-7. Allocate local persistent path for agent SQLite retention state (for user grace-period lifecycle).
-8. Add monitoring/alerts for reconcile failures, stale state age, promotion failures, and degraded SQL connectivity.
-9. Decommission consul-template pipeline and existing scheduler script dependencies once parity is proven.
-10. After rollout validation, remove ProxySQL `--initial` startup flag to preserve local durable state across restarts.
+7. Add monitoring/alerts for reconcile failures, stale state age, promotion failures, and degraded SQL connectivity.
+8. Decommission consul-template pipeline and existing scheduler script dependencies once parity is proven.
+9. After rollout validation, remove ProxySQL `--initial` startup flag to preserve local durable state across restarts.
 
 ## 11. Risks and Mitigations
 Risk: split-brain writer perception during bootstrap.  
@@ -347,9 +342,6 @@ Mitigation: dry-run mode, allowlist/denylist controls, staged rollout with shado
 Risk: ProxySQL non-standard SQL edges with sqlc.  
 Mitigation: strict separation between sqlc-generated CRUD and audited raw promotion command wrapper.
 
-Risk: stale/incorrect local retention state (SQLite) may delay intended user removals.  
-Mitigation: TTL-driven cleanup, checksums against source-of-truth snapshots, and safe fallback to deactivate-first behavior.
-
 Risk: LB health checks may mark nodes healthy while config is stale.  
 Mitigation: include explicit config-staleness checks in health endpoint and fail health when freshness SLO is exceeded.
 
@@ -358,7 +350,7 @@ Resolved from latest discussion:
 1. MySQL user source is default MySQL 8.0.40 system tables.
 2. `check_type` should match current sample behavior (`read_only`) for first pass.
 3. Hostgroup proliferation is static policy in agent configuration.
-4. User removal needs retention grace period behavior.
+4. User removal should be immediate from source-of-truth (no retention window).
 
 Still open:
 1. Password representation: should ProxySQL receive cleartext password, `caching_sha2_password` hash, `mysql_native_password` hash, or a per-plugin mapping?

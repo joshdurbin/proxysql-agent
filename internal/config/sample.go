@@ -89,8 +89,6 @@ func Sample(mode Mode) Config {
 			RegexRules:            []FrontendRegexRuleConfig{},
 		},
 		UserSync: UserSyncConfig{
-			RetentionTTL:   24 * time.Hour,
-			StateDBPath:    "/var/lib/proxysql-agent/users-state.db",
 			WriterPriority: true,
 		},
 		ServerSync: ServerSyncConfig{

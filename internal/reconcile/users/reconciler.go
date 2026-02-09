@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/joshdurbin/proxysql-agent/internal/mysqlsource"
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/promotion"
@@ -23,17 +22,6 @@ type PromotionApplier interface {
 	Apply(ctx context.Context, plan promotion.Plan) error
 }
 
-type DryRunApplier interface {
-	IsDryRun() bool
-}
-
-type RetentionStore interface {
-	TouchUsers(ctx context.Context, cluster string, usernames []string, seenAt time.Time) error
-	EnsureUsers(ctx context.Context, cluster string, usernames []string, seenAt time.Time) error
-	ListExpiredUsers(ctx context.Context, cluster string, cutoff time.Time) ([]string, error)
-	RemoveUsers(ctx context.Context, cluster string, usernames []string) error
-}
-
 type Summary struct {
 	SourceNode  string
 	Upserts     int
@@ -45,12 +33,11 @@ type Reconciler struct {
 	runner   TxRunner
 	promoter PromotionApplier
 	source   Source
-	store    RetentionStore
 	policy   Policy
 	logger   zerolog.Logger
 }
 
-func NewReconciler(runner TxRunner, promoter PromotionApplier, source Source, store RetentionStore, policy Policy, logger zerolog.Logger) (*Reconciler, error) {
+func NewReconciler(runner TxRunner, promoter PromotionApplier, source Source, policy Policy, logger zerolog.Logger) (*Reconciler, error) {
 	if runner == nil {
 		return nil, errors.New("tx runner cannot be nil")
 	}
@@ -60,21 +47,14 @@ func NewReconciler(runner TxRunner, promoter PromotionApplier, source Source, st
 	if source == nil {
 		return nil, errors.New("user source cannot be nil")
 	}
-	if store == nil {
-		return nil, errors.New("user state store cannot be nil")
-	}
 	if strings.TrimSpace(policy.ClusterName) == "" {
 		return nil, errors.New("policy cluster name cannot be empty")
-	}
-	if policy.RetentionTTL < 0 {
-		return nil, errors.New("policy retention ttl cannot be negative")
 	}
 
 	return &Reconciler{
 		runner:   runner,
 		promoter: promoter,
 		source:   source,
-		store:    store,
 		policy:   policy,
 		logger:   logger,
 	}, nil
@@ -90,15 +70,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, nodes []mysqlsource.Node) (S
 		return Summary{}, fmt.Errorf("fetch source mysql users: %w", err)
 	}
 
-	now := time.Now().UTC()
-	sourceUsernames := make([]string, 0, len(sourceUsers))
 	desiredByUsername := make(map[string]proxysqlsqlc.UpsertMainMySQLUserParams, len(sourceUsers))
 	for _, user := range sourceUsers {
 		if strings.TrimSpace(user.Username) == "" {
 			continue
 		}
 		hostgroup, maxConn := r.policy.Resolve(user.Username)
-		sourceUsernames = append(sourceUsernames, user.Username)
 		desiredByUsername[user.Username] = proxysqlsqlc.UpsertMainMySQLUserParams{
 			Username:         user.Username,
 			Backend:          1,
@@ -110,35 +87,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, nodes []mysqlsource.Node) (S
 			MaxConnections:   maxConn,
 		}
 	}
-	sort.Strings(sourceUsernames)
-
-	if err := r.store.TouchUsers(ctx, r.policy.ClusterName, sourceUsernames, now); err != nil {
-		return Summary{}, fmt.Errorf("touch seen users in retention store: %w", err)
-	}
 
 	currentUsers, err := r.listCurrentUsers(ctx)
 	if err != nil {
 		return Summary{}, err
-	}
-
-	missingUsers := make([]string, 0, len(currentUsers))
-	for _, current := range currentUsers {
-		if _, exists := desiredByUsername[current.Username]; !exists {
-			missingUsers = append(missingUsers, current.Username)
-		}
-	}
-	if err := r.store.EnsureUsers(ctx, r.policy.ClusterName, missingUsers, now); err != nil {
-		return Summary{}, fmt.Errorf("ensure missing users in retention store: %w", err)
-	}
-
-	cutoff := now.Add(-r.policy.RetentionTTL)
-	expired, err := r.store.ListExpiredUsers(ctx, r.policy.ClusterName, cutoff)
-	if err != nil {
-		return Summary{}, fmt.Errorf("list expired users from retention store: %w", err)
-	}
-	expiredSet := make(map[string]struct{}, len(expired))
-	for _, username := range expired {
-		expiredSet[username] = struct{}{}
 	}
 
 	plan := promotion.NewPlan()
@@ -176,9 +128,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, nodes []mysqlsource.Node) (S
 		if _, inSource := desiredByUsername[current.Username]; inSource {
 			continue
 		}
-		if _, isExpired := expiredSet[current.Username]; !isExpired {
-			continue
-		}
 		deleteCandidates = append(deleteCandidates, current.Username)
 	}
 	sort.Strings(deleteCandidates)
@@ -201,17 +150,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, nodes []mysqlsource.Node) (S
 
 	if err := r.promoter.Apply(ctx, plan); err != nil {
 		return Summary{}, fmt.Errorf("apply user reconcile plan: %w", err)
-	}
-
-	if dryRunAware, ok := r.promoter.(DryRunApplier); ok && dryRunAware.IsDryRun() {
-		r.logger.Info().
-			Int("delete_candidates", len(deleteCandidates)).
-			Msg("dry-run enabled; skipping retention-store removal for deleted users")
-		return summary, nil
-	}
-
-	if err := r.store.RemoveUsers(ctx, r.policy.ClusterName, deleteCandidates); err != nil {
-		r.logger.Warn().Err(err).Msg("failed to remove deleted users from retention store")
 	}
 
 	r.logger.Info().

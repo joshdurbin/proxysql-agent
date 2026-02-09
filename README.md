@@ -50,7 +50,6 @@ flowchart LR
   SQLC --> PROXY["ProxySQL admin DB"]
   RAWCMD --> PROXY
 
-  USERREC --> USTATE["SQLite user retention state"]
   SRVREC --> SSTATE["in-memory server disappearance TTL state"]
 
   WATCH --> MAINT["maintenance + health-check classification"]
@@ -72,7 +71,7 @@ flowchart LR
 
 - Reads users from MySQL 8.0 system tables (`mysql.user`).
 - Applies static hostgroup/max-connections mapping policy.
-- Uses SQLite retention state to defer deletes based on `user_sync.retention_ttl`.
+- Immediately removes ProxySQL users that are no longer present in MySQL source-of-truth.
 
 ### Query Rules
 

@@ -67,8 +67,6 @@ frontend_limits:
       max_connections: 200
       default_hostgroup: 3
 user_sync:
-  retention_ttl: 2h
-  state_db_path: "/tmp/users.db"
   writer_priority: true
 server_sync:
   disappearance_ttl: 10m

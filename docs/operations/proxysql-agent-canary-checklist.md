@@ -16,7 +16,7 @@ Use this checklist per canary cluster.
 - [ ] `/healthz` and `/readyz` remain healthy.
 - [ ] Reconcile freshness remains below threshold.
 - [ ] `mysql_servers` reflects metadata updates.
-- [ ] `mysql_users` mirrors MySQL source with retention behavior.
+- [ ] `mysql_users` mirrors MySQL source with immediate add/update/delete behavior.
 - [ ] `mysql_query_rules` updates from Consul KV are reflected.
 - [ ] Topology writer/reader transitions reconcile correctly.
 - [ ] Consul outage degrades health as expected without crash.

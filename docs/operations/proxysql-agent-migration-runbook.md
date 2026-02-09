@@ -23,8 +23,7 @@ Migrate from `consul-template` rendered ProxySQL config to continuous `proxysql-
 - optional: `check_type`, `max_writers_in_group`, `maintenance_mode`, `use_ssl`
 3. MySQL source user exists with permissions to read `mysql.user`.
 4. ProxySQL admin credentials available for agent writes.
-5. Local writable path exists for user retention state DB (`user_sync.state_db_path`).
-6. Monitoring is set for:
+5. Monitoring is set for:
 - `/healthz`
 - `/readyz`
 - `/metrics`
@@ -56,7 +55,7 @@ Exit criteria:
 5. Validate canary scenarios:
 - DB topology change (writer flip)
 - metadata updates (`weight`, `max_connections`)
-- MySQL user add/remove with retention window
+- MySQL user add/remove with immediate reflection behavior
 - query rule KV update
 - temporary Consul outage
 

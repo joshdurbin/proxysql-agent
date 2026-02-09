@@ -111,9 +111,7 @@ type FrontendLimitsConfig struct {
 }
 
 type UserSyncConfig struct {
-	RetentionTTL   time.Duration `yaml:"retention_ttl"`
-	StateDBPath    string        `yaml:"state_db_path"`
-	WriterPriority bool          `yaml:"writer_priority"`
+	WriterPriority bool `yaml:"writer_priority"`
 }
 
 type ServerSyncConfig struct {
@@ -286,8 +284,6 @@ func Default(mode Mode) Config {
 			RegexRules:            []FrontendRegexRuleConfig{},
 		},
 		UserSync: UserSyncConfig{
-			RetentionTTL:   envDurationOrDefault("PROXYSQL_AGENT_USER_RETENTION_TTL", time.Hour),
-			StateDBPath:    envOrDefault("PROXYSQL_AGENT_USER_STATE_DB_PATH", "/var/lib/proxysql-agent/users-state.db"),
 			WriterPriority: envBoolOrDefault("PROXYSQL_AGENT_USER_WRITER_PRIORITY", true),
 		},
 		ServerSync: ServerSyncConfig{
@@ -824,12 +820,7 @@ func validateFrontendLimits(cfg FrontendLimitsConfig) error {
 }
 
 func validateUserSync(cfg UserSyncConfig) error {
-	if cfg.RetentionTTL < 0 {
-		return errors.New("user_sync.retention_ttl cannot be negative")
-	}
-	if strings.TrimSpace(cfg.StateDBPath) == "" {
-		return errors.New("user_sync.state_db_path cannot be empty")
-	}
+	_ = cfg.WriterPriority
 	return nil
 }
 

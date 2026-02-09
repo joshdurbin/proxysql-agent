@@ -3,7 +3,6 @@ package users
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/joshdurbin/proxysql-agent/internal/mysqlsource"
 	"github.com/joshdurbin/proxysql-agent/internal/proxysql/promotion"
@@ -38,41 +37,16 @@ func (f *fakeSource) FetchUsers(_ context.Context, _ []mysqlsource.Node, _ bool)
 	return append([]SourceUser(nil), f.users...), f.node, nil
 }
 
-type fakeRetentionStore struct {
-	expired      []string
-	removeCalled bool
-}
-
-func (f *fakeRetentionStore) TouchUsers(_ context.Context, _ string, _ []string, _ time.Time) error {
-	return nil
-}
-
-func (f *fakeRetentionStore) EnsureUsers(_ context.Context, _ string, _ []string, _ time.Time) error {
-	return nil
-}
-
-func (f *fakeRetentionStore) ListExpiredUsers(_ context.Context, _ string, _ time.Time) ([]string, error) {
-	return append([]string(nil), f.expired...), nil
-}
-
-func (f *fakeRetentionStore) RemoveUsers(_ context.Context, _ string, _ []string) error {
-	f.removeCalled = true
-	return nil
-}
-
 type fakePromoter struct {
-	dryRun bool
+	applied []promotion.Plan
 }
 
-func (f *fakePromoter) Apply(_ context.Context, _ promotion.Plan) error {
+func (f *fakePromoter) Apply(_ context.Context, plan promotion.Plan) error {
+	f.applied = append(f.applied, plan)
 	return nil
 }
 
-func (f *fakePromoter) IsDryRun() bool {
-	return f.dryRun
-}
-
-func TestReconcileSkipsRetentionRemovalInDryRun(t *testing.T) {
+func TestReconcileDeletesUsersMissingFromSourceImmediately(t *testing.T) {
 	t.Parallel()
 
 	runner := &fakeTxRunner{
@@ -97,17 +71,14 @@ func TestReconcileSkipsRetentionRemovalInDryRun(t *testing.T) {
 			Port:    3306,
 		},
 	}
-	store := &fakeRetentionStore{expired: []string{"orphaned"}}
-	promoter := &fakePromoter{dryRun: true}
+	promoter := &fakePromoter{}
 
 	reconciler, err := NewReconciler(
 		runner,
 		promoter,
 		source,
-		store,
 		Policy{
 			ClusterName:      "db-store-1",
-			RetentionTTL:     time.Hour,
 			DefaultHostgroup: 1,
 			DefaultMaxConn:   100,
 		},
@@ -117,27 +88,39 @@ func TestReconcileSkipsRetentionRemovalInDryRun(t *testing.T) {
 		t.Fatalf("new reconciler: %v", err)
 	}
 
-	_, err = reconciler.Reconcile(context.Background(), []mysqlsource.Node{
+	summary, err := reconciler.Reconcile(context.Background(), []mysqlsource.Node{
 		{Name: "writer", Address: "127.0.0.1", Port: 3306},
 	})
 	if err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 
-	if store.removeCalled {
-		t.Fatal("expected RemoveUsers not to be called in dry-run mode")
+	if got, want := summary.Deletes, 1; got != want {
+		t.Fatalf("delete count mismatch: got %d want %d", got, want)
+	}
+	if got, want := summary.Upserts, 0; got != want {
+		t.Fatalf("upsert count mismatch: got %d want %d", got, want)
+	}
+	if got, want := len(promoter.applied), 1; got != want {
+		t.Fatalf("applied plan count mismatch: got %d want %d", got, want)
+	}
+	if got, want := len(promoter.applied[0].Operations), 1; got != want {
+		t.Fatalf("operation count mismatch: got %d want %d", got, want)
+	}
+	if got, want := promoter.applied[0].Operations[0].Name, "delete-main-mysql-user-orphaned"; got != want {
+		t.Fatalf("operation name mismatch: got %q want %q", got, want)
 	}
 }
 
-func TestReconcileRemovesRetentionStateWhenNotDryRun(t *testing.T) {
+func TestReconcilePlansUpsertForChangedUser(t *testing.T) {
 	t.Parallel()
 
 	runner := &fakeTxRunner{
 		users: []proxysqlsqlc.MysqlUser{
 			{
-				Username:         "orphaned",
+				Username:         "app",
 				Backend:          1,
-				Password:         "hash",
+				Password:         "old",
 				Active:           1,
 				Frontend:         1,
 				DefaultHostgroup: 1,
@@ -147,24 +130,23 @@ func TestReconcileRemovesRetentionStateWhenNotDryRun(t *testing.T) {
 		},
 	}
 	source := &fakeSource{
-		users: nil,
+		users: []SourceUser{
+			{Username: "app", Password: "new"},
+		},
 		node: mysqlsource.Node{
 			Name:    "writer",
 			Address: "127.0.0.1",
 			Port:    3306,
 		},
 	}
-	store := &fakeRetentionStore{expired: []string{"orphaned"}}
-	promoter := &fakePromoter{dryRun: false}
+	promoter := &fakePromoter{}
 
 	reconciler, err := NewReconciler(
 		runner,
 		promoter,
 		source,
-		store,
 		Policy{
 			ClusterName:      "db-store-1",
-			RetentionTTL:     time.Hour,
 			DefaultHostgroup: 1,
 			DefaultMaxConn:   100,
 		},
@@ -174,21 +156,31 @@ func TestReconcileRemovesRetentionStateWhenNotDryRun(t *testing.T) {
 		t.Fatalf("new reconciler: %v", err)
 	}
 
-	_, err = reconciler.Reconcile(context.Background(), []mysqlsource.Node{
+	summary, err := reconciler.Reconcile(context.Background(), []mysqlsource.Node{
 		{Name: "writer", Address: "127.0.0.1", Port: 3306},
 	})
 	if err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 
-	if !store.removeCalled {
-		t.Fatal("expected RemoveUsers to be called when not in dry-run mode")
+	if got, want := summary.Upserts, 1; got != want {
+		t.Fatalf("upsert count mismatch: got %d want %d", got, want)
+	}
+	if got, want := summary.Deletes, 0; got != want {
+		t.Fatalf("delete count mismatch: got %d want %d", got, want)
+	}
+	if got, want := len(promoter.applied), 1; got != want {
+		t.Fatalf("applied plan count mismatch: got %d want %d", got, want)
+	}
+	if got, want := len(promoter.applied[0].Operations), 1; got != want {
+		t.Fatalf("operation count mismatch: got %d want %d", got, want)
+	}
+	if got, want := promoter.applied[0].Operations[0].Name, "upsert-main-mysql-user-app"; got != want {
+		t.Fatalf("operation name mismatch: got %q want %q", got, want)
 	}
 }
 
 var _ TxRunner = (*fakeTxRunner)(nil)
 var _ Source = (*fakeSource)(nil)
-var _ RetentionStore = (*fakeRetentionStore)(nil)
 var _ PromotionApplier = (*fakePromoter)(nil)
-var _ DryRunApplier = (*fakePromoter)(nil)
 var _ repository.Store = (*fakeStore)(nil)

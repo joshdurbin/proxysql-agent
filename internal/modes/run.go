@@ -21,7 +21,6 @@ import (
 	serversreconcile "github.com/joshdurbin/proxysql-agent/internal/reconcile/servers"
 	usersreconcile "github.com/joshdurbin/proxysql-agent/internal/reconcile/users"
 	"github.com/joshdurbin/proxysql-agent/internal/sqlclient"
-	"github.com/joshdurbin/proxysql-agent/internal/state"
 	"github.com/rs/zerolog"
 )
 
@@ -251,7 +250,6 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 
 	var promotionManager *promotion.Manager
 	var txRunner *repository.SQLCTxRunner
-	var userStateStore *state.UserRetentionStore
 
 	if cfg.SQL.Enabled {
 		sqlDeps, err := buildSQLDependencies(cfg, logger, metrics)
@@ -419,11 +417,6 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 			if err != nil {
 				return err
 			}
-			store, err := state.NewUserRetentionStore(cfg.UserSync.StateDBPath)
-			if err != nil {
-				return err
-			}
-			userStateStore = store
 
 			source, err := usersreconcile.NewMySQLSource(
 				sourceDSNTemplate,
@@ -439,7 +432,6 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 				txRunner,
 				promotionManager,
 				source,
-				store,
 				policy,
 				logger.With().Str("component", "user-reconciler").Logger(),
 			)
@@ -697,11 +689,6 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 	if provider.sqlClient != nil {
 		if closeErr := provider.sqlClient.Close(); closeErr != nil {
 			logger.Warn().Err(closeErr).Msg("sql close during shutdown failed")
-		}
-	}
-	if userStateStore != nil {
-		if closeErr := userStateStore.Close(); closeErr != nil {
-			logger.Warn().Err(closeErr).Msg("user state store close during shutdown failed")
 		}
 	}
 	if err != nil {

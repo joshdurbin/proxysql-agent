@@ -189,7 +189,6 @@ type Policy struct {
 	DefaultMaxConn   int32
 	WriterPriority   bool
 	ClusterName      string
-	RetentionTTL     time.Duration
 
 	poolUserHostgroup    map[string]int32
 	poolPatternHostgroup []compiledPatternHostgroup
@@ -223,7 +222,6 @@ func BuildPolicy(cfg config.Config) (Policy, error) {
 		DefaultMaxConn:       int32(cfg.FrontendLimits.DefaultMaxConnections),
 		WriterPriority:       cfg.UserSync.WriterPriority,
 		ClusterName:          cfg.ClusterName,
-		RetentionTTL:         cfg.UserSync.RetentionTTL,
 		poolUserHostgroup:    make(map[string]int32),
 		poolUserMaxConn:      make(map[string]int32),
 		frontendPatterns:     make([]compiledFrontendRule, 0, len(cfg.FrontendLimits.RegexRules)),
