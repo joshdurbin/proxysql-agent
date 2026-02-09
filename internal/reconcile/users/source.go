@@ -27,11 +27,10 @@ type Source interface {
 type MySQLSource struct {
 	dsnTemplate      string
 	operationTimeout time.Duration
-	topologyProbe    *mysqlsource.TopologyProbe
 	logger           zerolog.Logger
 }
 
-func NewMySQLSource(dsnTemplate string, operationTimeout time.Duration, topologyProbe *mysqlsource.TopologyProbe, logger zerolog.Logger) (*MySQLSource, error) {
+func NewMySQLSource(dsnTemplate string, operationTimeout time.Duration, logger zerolog.Logger) (*MySQLSource, error) {
 	template := strings.TrimSpace(dsnTemplate)
 	if template == "" {
 		return nil, fmt.Errorf("mysql source dsn template cannot be empty")
@@ -45,7 +44,6 @@ func NewMySQLSource(dsnTemplate string, operationTimeout time.Duration, topology
 	return &MySQLSource{
 		dsnTemplate:      template,
 		operationTimeout: operationTimeout,
-		topologyProbe:    topologyProbe,
 		logger:           logger,
 	}, nil
 }
@@ -56,12 +54,8 @@ func (s *MySQLSource) FetchUsers(ctx context.Context, nodes []mysqlsource.Node, 
 	}
 
 	ordered := orderedNodes(nodes)
-	if writerPriority && s.topologyProbe != nil {
-		if topology, err := s.topologyProbe.Probe(ctx, nodes); err == nil {
-			ordered = append([]mysqlsource.Node{topology.Writer}, topology.Readers...)
-		} else {
-			s.logger.Warn().Err(err).Msg("topology probe failed for user source selection; using deterministic node order fallback")
-		}
+	if writerPriority {
+		s.logger.Debug().Msg("writer_priority requested but topology probing is disabled; using deterministic mysql node order")
 	}
 
 	var lastErr error

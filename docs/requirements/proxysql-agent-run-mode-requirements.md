@@ -59,7 +59,7 @@ User decisions captured (2026-02-07):
 - `mysql_replication_hostgroups.check_type` behavior should match current sample configuration (`read_only`) unless explicitly changed later.
 - Hostgroup proliferation strategy should be statically defined in proxysql-agent configuration.
 - User deletion should reflect MySQL source-of-truth immediately (no local retention cache).
-- User sync should prioritize state observed from the active MySQL writer node.
+- User sync should source users from discovered MySQL nodes and reflect state immediately.
 - Current startup uses ProxySQL `--initial`; rollout should include transition toward durable ProxySQL state without `--initial` once agent reconciliation is proven.
 
 ## 4. Key Technical Findings
@@ -95,7 +95,7 @@ Optional utility subcommands:
 - `internal/config`: load/validate static config and CLI flags.
 - `internal/logging`: zerolog setup and context helpers.
 - `internal/consul`: service + KV clients, blocking-query watch helpers, index handling.
-- `internal/mysqlsource`: connects to upstream MySQL nodes for user/auth data and super_read_only bootstrap checks.
+- `internal/mysqlsource`: connects to upstream MySQL nodes for user/auth data.
 - `internal/proxysql`: sqlc-generated repository for config tables and runtime table reads.
 - `internal/proxysql/promote`: controlled runtime promotion commands.
 - `internal/reconcile`: desired-state builders + diff + apply planners.
@@ -149,7 +149,7 @@ Policy config (file or env):
 - `lb_hostgroup_mapping` (explicit odd/even pair mapping, writer/read-write odd IDs and reader even IDs)
 - `frontend_limits.default_max_connections`
 - `frontend_limits.regex_rules[]` (regex + max connections + default hostgroup override)
-- `user_sync.writer_priority` (must prefer active writer node as source)
+- `user_sync.writer_priority` (optional hint; if enabled, prefers writer-first ordering strategy when available)
 - `sync_intervals` (service watch fallback, user sync, full reconcile)
 - `query_cache` policy source path/prefix
 - `promote.save_to_disk` (bool)
@@ -264,12 +264,12 @@ Deliverables:
 Acceptance:
 - Simulated Consul updates trigger exactly one reconcile event per change window.
 
-### Step 6: Implement bootstrap topology probe
+### Step 6: Confirm ProxySQL-native topology monitoring integration
 Deliverables:
-- Initial direct node checks for `@@super_read_only` across upstream nodes.
-- Initial writer/reader determination fallback logic.
+- Configure `mysql_replication_hostgroups.check_type` from Consul metadata/policy.
+- Ensure runtime promotion commands are issued so ProxySQL monitors writer/reader changes.
 Acceptance:
-- Fresh ProxySQL node can determine initial hostgroup placement from live DB state.
+- Fresh ProxySQL node can determine writer/reader placement via ProxySQL monitoring.
 
 ### Step 7: Implement server and hostgroup reconciler
 Deliverables:
@@ -321,7 +321,7 @@ Acceptance:
 ## 10. Infrastructure Changes Needed Beyond Existing Notes
 1. Standardize and enforce DB node service metadata in Consul.
 2. Define Consul ACL policy/token for the agent (`service:read`, `node:read`, `key:read` for relevant prefixes).
-3. Create dedicated MySQL source user for user-sync and topology probes with minimum grants.
+3. Create dedicated MySQL source user for user-sync reads with minimum grants.
 4. Create dedicated ProxySQL admin credential for agent writes (scoped operationally, rotated via secret manager).
 5. Add network policy/firewall rules from ProxySQL hosts to all upstream DB nodes for probe + user sync.
 6. Deploy agent service unit (systemd/Kubernetes) with restart policies and resource limits.
@@ -331,7 +331,7 @@ Acceptance:
 
 ## 11. Risks and Mitigations
 Risk: split-brain writer perception during bootstrap.  
-Mitigation: verify `super_read_only` across all nodes before first placement and keep `max_writers` guardrails.
+Mitigation: rely on ProxySQL read_only/super_read_only checks (`check_type`) and keep `max_writers` guardrails.
 
 Risk: rapid Consul churn causing hot reconcile loops.  
 Mitigation: debounce window + rate limit + full periodic reconcile fallback.

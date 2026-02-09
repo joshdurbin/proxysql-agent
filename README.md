@@ -36,9 +36,6 @@ flowchart LR
   WATCH -->|"service events"| USERREC["user reconciler"]
   WATCH -->|"kv events"| QREC["query-rule reconciler"]
 
-  TOPO["mysql topology probe (@@super_read_only)"] --> SRVREC
-  TOPO --> USERREC
-
   SRVREC --> PLAN["reconcile plan builders"]
   USERREC --> PLAN
   QREC --> PLAN
@@ -64,6 +61,7 @@ flowchart LR
 ### Servers and Hostgroups
 
 - Builds desired `mysql_servers`, `mysql_replication_hostgroups`, and `mysql_hostgroup_attributes` from Consul service data plus static hostgroup policy.
+- Relies on ProxySQL replication hostgroup monitoring (`check_type`) to classify backends as writer/reader at runtime.
 - If a server disappears from Consul, it is kept as `OFFLINE_SOFT` for `server_sync.disappearance_ttl` before deletion.
 - If a node/service is in Consul maintenance, target server rows are set to `OFFLINE_SOFT`.
 

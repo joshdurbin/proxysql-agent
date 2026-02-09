@@ -379,22 +379,6 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 			}
 		}()
 
-		var topologyProbe *mysqlsource.TopologyProbe
-		if mysqlSourceConfigured {
-			topologyChecker, err := mysqlsource.NewSQLSuperReadOnlyChecker(mysqlsource.SQLSuperReadOnlyCheckerConfig{
-				DSNTemplate:      sourceDSNTemplate,
-				OperationTimeout: cfg.MySQLSource.OperationTimeout,
-			}, logger.With().Str("component", "mysqlsource").Logger())
-			if err != nil {
-				return err
-			}
-			probe, err := mysqlsource.NewTopologyProbe(topologyChecker, logger.With().Str("component", "topology-probe").Logger())
-			if err != nil {
-				return err
-			}
-			topologyProbe = probe
-		}
-
 		var serverReconciler *serversreconcile.Reconciler
 		if txRunner != nil && promotionManager != nil {
 			reconciler, err := serversreconcile.NewReconciler(
@@ -421,7 +405,6 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 			source, err := usersreconcile.NewMySQLSource(
 				sourceDSNTemplate,
 				cfg.MySQLSource.OperationTimeout,
-				topologyProbe,
 				logger.With().Str("component", "mysql-user-source").Logger(),
 			)
 			if err != nil {
@@ -591,7 +574,6 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 				runQueryRuleReconcile(trigger + ":query-rules")
 			}
 
-			topologyBootstrapped := false
 			for {
 				select {
 				case <-ctx.Done():
@@ -615,30 +597,6 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 						eventLogger.Warn().Strs("issues", change.MetadataIssues).Msg("received service change with metadata validation issues")
 					} else {
 						eventLogger.Info().Msg("received service change event")
-					}
-
-					if topologyProbe != nil && !topologyBootstrapped {
-						nodes := consulNodesToMySQLSource(change.Nodes)
-						if len(nodes) == 0 {
-							consulLogger.Warn().Msg("skipping topology probe: no valid nodes discovered from consul service update")
-							continue
-						}
-						result, err := topologyProbe.Probe(ctx, nodes)
-						if err != nil {
-							consulLogger.Warn().Err(err).Msg("initial topology probe failed; will retry on next service change")
-							continue
-						}
-						logEntry := consulLogger.Info().
-							Str("writer", result.Writer.Key()).
-							Int("reader_count", len(result.Readers))
-						if result.FallbackReason != "" {
-							logEntry = consulLogger.Warn().
-								Str("writer", result.Writer.Key()).
-								Int("reader_count", len(result.Readers)).
-								Str("fallback_reason", result.FallbackReason)
-						}
-						logEntry.Msg("initial topology probe completed")
-						topologyBootstrapped = true
 					}
 
 					runServerReconcile("service-change")
