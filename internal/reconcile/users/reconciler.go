@@ -133,7 +133,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, nodes []mysqlsource.Node) (S
 	sort.Strings(deleteCandidates)
 
 	for _, username := range deleteCandidates {
-		deleteArg := proxysqlsqlc.DeleteMainMySQLUserParams{Username: username}
+		deleteArg := proxysqlsqlc.DeleteMainMySQLUserParams{
+			Username: username,
+			Backend:  1,
+		}
 		plan.Add(promotion.ModuleMySQLUsers, "delete-main-mysql-user-"+username, func(ctx context.Context, q repository.Store) error {
 			return q.DeleteMainMySQLUser(ctx, deleteArg)
 		})

@@ -1,12 +1,34 @@
 package modes
 
 import (
+	"context"
+	"database/sql"
 	"testing"
 	"time"
 
 	"github.com/joshdurbin/proxysql-agent/internal/config"
 	consulwatch "github.com/joshdurbin/proxysql-agent/internal/consul"
+	"github.com/joshdurbin/proxysql-agent/internal/sqlclient"
 )
+
+type stubSQLService struct {
+	connected bool
+}
+
+var _ sqlclient.Service = (*stubSQLService)(nil)
+
+func (s *stubSQLService) Start(context.Context) {}
+func (s *stubSQLService) Connected() bool       { return s.connected }
+func (s *stubSQLService) ExecContext(context.Context, string, ...any) (sql.Result, error) {
+	return nil, nil
+}
+func (s *stubSQLService) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
+	return nil, nil
+}
+func (s *stubSQLService) WithTx(context.Context, string, func(context.Context, *sql.Tx) error) error {
+	return nil
+}
+func (s *stubSQLService) Close() error { return nil }
 
 func TestBuildAgentServiceRegistrationDefaults(t *testing.T) {
 	t.Parallel()
@@ -93,6 +115,57 @@ func TestProbeStateFailsWhenLocalConsulMaintenanceEnforced(t *testing.T) {
 	}
 	if state.Ready {
 		t.Fatal("expected unready state when local consul maintenance is active")
+	}
+}
+
+func TestProbeStateFailsWhenAgentHasNoActiveReconcilers(t *testing.T) {
+	t.Parallel()
+
+	provider := &probeProvider{
+		mode:                         config.ModeAgent,
+		started:                      time.Now().UTC().Add(-10 * time.Second),
+		sqlConfigured:                true,
+		sqlClient:                    &stubSQLService{connected: true},
+		requireSQL:                   true,
+		staleness:                    2 * time.Minute,
+		queryProbeResults:            map[string]queryProbeResult{},
+		lastReconcileByComponent:     map[string]time.Time{},
+		failOnLocalConsulMaintenance: false,
+	}
+
+	state := provider.ProbeState()
+	if state.Healthy {
+		t.Fatal("expected unhealthy state when no reconcilers are active")
+	}
+	if state.Ready {
+		t.Fatal("expected unready state when no reconcilers are active")
+	}
+}
+
+func TestProbeStateFailsWhenAnyExpectedComponentIsStaleOrMissing(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now().UTC()
+	provider := &probeProvider{
+		mode:                         config.ModeAgent,
+		started:                      now.Add(-10 * time.Second),
+		sqlConfigured:                true,
+		sqlClient:                    &stubSQLService{connected: true},
+		requireSQL:                   true,
+		staleness:                    2 * time.Minute,
+		queryProbeResults:            map[string]queryProbeResult{},
+		lastReconcileByComponent:     map[string]time.Time{},
+		failOnLocalConsulMaintenance: false,
+	}
+	provider.SetExpectedReconcileComponents([]string{"servers", "users"})
+	provider.RecordReconcileSuccess("servers", now)
+
+	state := provider.ProbeState()
+	if state.Healthy {
+		t.Fatal("expected unhealthy state when at least one component has never reconciled")
+	}
+	if state.Ready {
+		t.Fatal("expected unready state when at least one component has never reconciled")
 	}
 }
 

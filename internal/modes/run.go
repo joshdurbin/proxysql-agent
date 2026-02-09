@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,12 +38,13 @@ type probeProvider struct {
 	queryProbeDefs               []config.QueryProbeConfig
 	metrics                      *agentmetrics.Collector
 
-	mu                     sync.RWMutex
-	lastReconcileSuccess   time.Time
-	queryProbeResults      map[string]queryProbeResult
-	localConsulMaintenance bool
-	localConsulLastChecked time.Time
-	localConsulCheckError  string
+	mu                       sync.RWMutex
+	expectedComponents       []string
+	lastReconcileByComponent map[string]time.Time
+	queryProbeResults        map[string]queryProbeResult
+	localConsulMaintenance   bool
+	localConsulLastChecked   time.Time
+	localConsulCheckError    string
 }
 
 type queryProbeResult struct {
@@ -53,10 +55,39 @@ type queryProbeResult struct {
 	Error    string
 }
 
-func (p *probeProvider) RecordReconcileSuccess(at time.Time) {
+func (p *probeProvider) SetExpectedReconcileComponents(components []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.lastReconcileSuccess = at.UTC()
+
+	dedup := make(map[string]struct{}, len(components))
+	normalized := make([]string, 0, len(components))
+	for _, component := range components {
+		component = strings.TrimSpace(component)
+		if component == "" {
+			continue
+		}
+		if _, exists := dedup[component]; exists {
+			continue
+		}
+		dedup[component] = struct{}{}
+		normalized = append(normalized, component)
+	}
+	sort.Strings(normalized)
+	p.expectedComponents = normalized
+}
+
+func (p *probeProvider) RecordReconcileSuccess(component string, at time.Time) {
+	component = strings.TrimSpace(component)
+	if component == "" {
+		return
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.lastReconcileByComponent == nil {
+		p.lastReconcileByComponent = make(map[string]time.Time)
+	}
+	p.lastReconcileByComponent[component] = at.UTC()
 }
 
 func (p *probeProvider) RecordQueryProbe(name, target string, success bool, duration time.Duration, err error) {
@@ -96,7 +127,11 @@ func (p *probeProvider) ProbeState() httpserver.ProbeState {
 	localConsulCheckError := ""
 
 	p.mu.RLock()
-	lastReconcile := p.lastReconcileSuccess
+	expectedComponents := append([]string(nil), p.expectedComponents...)
+	lastByComponent := make(map[string]time.Time, len(p.lastReconcileByComponent))
+	for name, ts := range p.lastReconcileByComponent {
+		lastByComponent[name] = ts
+	}
 	queryProbeResults := make(map[string]queryProbeResult, len(p.queryProbeResults))
 	for name, result := range p.queryProbeResults {
 		queryProbeResults[name] = result
@@ -112,6 +147,15 @@ func (p *probeProvider) ProbeState() httpserver.ProbeState {
 		"sql_used":        p.sqlConfigured,
 		"promotion_ready": p.promotionReady,
 		"consul_enabled":  p.consulEnabled,
+	}
+	if p.mode == config.ModeAgent {
+		details["reconcile_components_expected"] = expectedComponents
+	}
+
+	if p.mode == config.ModeAgent && len(expectedComponents) == 0 {
+		details["reconcile_active"] = false
+		healthy = false
+		ready = false
 	}
 
 	if p.failOnLocalConsulMaintenance {
@@ -156,20 +200,47 @@ func (p *probeProvider) ProbeState() httpserver.ProbeState {
 
 	now := time.Now().UTC()
 	if p.staleness > 0 && p.mode == config.ModeAgent {
-		if lastReconcile.IsZero() {
-			configStale = true
-			healthy = false
-			ready = false
-			details["config_staleness_seconds"] = -1
-			details["config_stale"] = true
-		} else {
-			age := now.Sub(lastReconcile)
-			details["config_staleness_seconds"] = age.Seconds()
-			details["config_stale"] = age > p.staleness
-			if p.metrics != nil {
-				p.metrics.SetConfigStaleness(age)
+		if len(expectedComponents) > 0 {
+			componentStaleness := make(map[string]float64, len(expectedComponents))
+			staleComponents := make([]string, 0, len(expectedComponents))
+			worstStalenessSeconds := float64(0)
+			missingSuccess := false
+
+			for _, component := range expectedComponents {
+				lastSuccess, exists := lastByComponent[component]
+				if !exists || lastSuccess.IsZero() {
+					componentStaleness[component] = -1
+					staleComponents = append(staleComponents, component)
+					missingSuccess = true
+					continue
+				}
+
+				age := now.Sub(lastSuccess)
+				ageSeconds := age.Seconds()
+				componentStaleness[component] = ageSeconds
+				if ageSeconds > worstStalenessSeconds {
+					worstStalenessSeconds = ageSeconds
+				}
+				if age > p.staleness {
+					staleComponents = append(staleComponents, component)
+				}
 			}
-			if age > p.staleness {
+
+			details["reconcile_component_staleness_seconds"] = componentStaleness
+			details["config_stale_components"] = staleComponents
+			details["config_stale"] = len(staleComponents) > 0
+			if missingSuccess {
+				details["config_staleness_seconds"] = -1
+				configStale = true
+			} else {
+				details["config_staleness_seconds"] = worstStalenessSeconds
+				configStale = len(staleComponents) > 0
+				if p.metrics != nil {
+					p.metrics.SetConfigStaleness(time.Duration(worstStalenessSeconds * float64(time.Second)))
+				}
+			}
+
+			if configStale {
 				configStale = true
 				healthy = false
 				ready = false
@@ -228,6 +299,7 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 		staleness:                    cfg.Health.ConfigStalenessThreshold,
 		queryProbeDefs:               append([]config.QueryProbeConfig(nil), cfg.Health.QueryProbes...),
 		queryProbeResults:            make(map[string]queryProbeResult),
+		lastReconcileByComponent:     make(map[string]time.Time),
 		metrics:                      metrics,
 	}
 	if cfg.DryRun {
@@ -437,6 +509,19 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 			queryRulesReconciler = reconciler
 		}
 
+		expectedComponents := make([]string, 0, 3)
+		if serverReconciler != nil {
+			expectedComponents = append(expectedComponents, "servers")
+		}
+		if userReconciler != nil {
+			expectedComponents = append(expectedComponents, "users")
+		}
+		if queryRulesReconciler != nil {
+			expectedComponents = append(expectedComponents, "query_rules")
+		}
+		provider.SetExpectedReconcileComponents(expectedComponents)
+		metrics.SetKnownCount("reconcile_components_expected", len(expectedComponents))
+
 		watcher := consulClient.NewWatcher()
 		serviceChanges := make(chan consulwatch.ServiceChange, 4)
 		peerServiceChanges := make(chan consulwatch.AgentServiceChange, 4)
@@ -508,7 +593,7 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 					return
 				}
 				metrics.ObserveReconcile("servers", time.Since(started), true)
-				provider.RecordReconcileSuccess(time.Now().UTC())
+				provider.RecordReconcileSuccess("servers", time.Now().UTC())
 			}
 			runUserSync := func(trigger string) {
 				if userReconciler == nil {
@@ -531,7 +616,7 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 					return
 				}
 				metrics.ObserveReconcile("users", time.Since(started), true)
-				provider.RecordReconcileSuccess(time.Now().UTC())
+				provider.RecordReconcileSuccess("users", time.Now().UTC())
 				metrics.SetKnownCount("users_source", summary.SourceUsers)
 				consulLogger.Info().
 					Str("trigger", trigger).
@@ -566,7 +651,7 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 					return
 				}
 				metrics.ObserveReconcile("query_rules", time.Since(started), true)
-				provider.RecordReconcileSuccess(time.Now().UTC())
+				provider.RecordReconcileSuccess("query_rules", time.Now().UTC())
 				consulLogger.Info().
 					Str("trigger", trigger).
 					Int("upserts", summary.Upserts).
@@ -585,11 +670,7 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 					return
 				case change := <-serviceChanges:
 					metrics.IncWatchEvent("service")
-					latestServiceNodes = append([]consulwatch.ServiceNode(nil), change.Nodes...)
-					latestMySQLNodes = consulNodesToMySQLSource(change.Nodes)
-					metrics.SetKnownCount("consul_service_nodes", len(latestServiceNodes))
-					metrics.SetKnownCount("db_nodes", len(latestMySQLNodes))
-					serviceBootstrapped = true
+					metrics.SetKnownCount("consul_service_metadata_issues", len(change.MetadataIssues))
 
 					eventLogger := consulLogger.With().
 						Str("watch", "service").
@@ -600,18 +681,23 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 						Logger()
 					if len(change.MetadataIssues) > 0 {
 						eventLogger.Warn().Strs("issues", change.MetadataIssues).Msg("received service change with metadata validation issues")
+						continue
 					} else {
 						eventLogger.Info().Msg("received service change event")
 					}
+
+					latestServiceNodes = append([]consulwatch.ServiceNode(nil), change.Nodes...)
+					latestMySQLNodes = consulNodesToMySQLSource(change.Nodes)
+					metrics.SetKnownCount("consul_service_nodes", len(latestServiceNodes))
+					metrics.SetKnownCount("db_nodes", len(latestMySQLNodes))
+					serviceBootstrapped = true
 
 					runServerReconcile("service-change")
 					runUserSync("service-change")
 				case change := <-peerServiceChanges:
 					metrics.IncWatchEvent("peer_service")
-					latestPeerNodes = append([]consulwatch.AgentServiceNode(nil), change.Nodes...)
-					activePeerCount = countActivePeers(cfg.ClusterName, latestPeerNodes)
+					metrics.SetKnownCount("consul_peer_metadata_issues", len(change.MetadataIssues))
 					metrics.SetKnownCount("peers_total", len(change.Nodes))
-					metrics.SetKnownCount("peers_active", activePeerCount)
 					consulLogger.Info().
 						Str("watch", "peer_service").
 						Str("service", change.Service).
@@ -622,7 +708,12 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 						Msg("received proxysql-agent peer service change event")
 					if len(change.MetadataIssues) > 0 {
 						consulLogger.Warn().Strs("issues", change.MetadataIssues).Msg("peer service metadata validation issues")
+						continue
 					}
+
+					latestPeerNodes = append([]consulwatch.AgentServiceNode(nil), change.Nodes...)
+					activePeerCount = countActivePeers(cfg.ClusterName, latestPeerNodes)
+					metrics.SetKnownCount("peers_active", activePeerCount)
 					runServerReconcile("peer-service-change")
 				case <-fullReconcileCh:
 					runFullReconcile("full-interval")
