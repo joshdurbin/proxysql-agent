@@ -36,8 +36,9 @@ The suite is hard-fail (non-zero exit) and validates:
 4. DB maintenance mode propagation to `OFFLINE_SOFT` in `mysql_servers`.
 5. Failover + writer/reader role rebalance (weights and max replication lag).
 6. Query rule reconciliation from KV.
-7. Immediate user add/remove sync from MySQL source.
-8. Health failure/recovery when local Consul maintenance is enabled/disabled.
+7. Query rule safety behavior when KV payloads are malformed (no destructive wipe).
+8. Immediate user add/remove sync from MySQL source.
+9. Health failure/recovery when local Consul maintenance is enabled/disabled.
 
 ## Integration Config
 

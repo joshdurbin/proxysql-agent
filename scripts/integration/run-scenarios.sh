@@ -234,6 +234,22 @@ apply: true
 comment: "integration rule"' >/dev/null
 wait_until "managed query rule reconciled" 180 query_rule_present
 
+log "verifying malformed query policy does not wipe managed rules"
+compose exec -T consul consul kv put "proxysql/query-rules/by-db-cluster/${CLUSTER_NAME}/invalid-rule" \
+  'active: true
+comment: "missing selectors"' >/dev/null
+compose exec -T consul consul kv delete "proxysql/query-rules/by-db-cluster/${CLUSTER_NAME}/integration-rule" >/dev/null
+wait_until "managed query rule retained when kv payload is invalid" 120 query_rule_present
+compose exec -T consul consul kv put "proxysql/query-rules/by-db-cluster/${CLUSTER_NAME}/integration-rule" \
+  'active: true
+match_digest: "^SELECT 1$"
+destination_hostgroup: 2
+cache_ttl: 1000
+apply: true
+comment: "integration rule"' >/dev/null
+compose exec -T consul consul kv delete "proxysql/query-rules/by-db-cluster/${CLUSTER_NAME}/invalid-rule" >/dev/null
+wait_until "managed query rule restored after invalid payload cleanup" 120 query_rule_present
+
 log "validating immediate user sync from mysql source"
 mysql_node_exec mysql-replica-1 "CREATE USER IF NOT EXISTS 'integration_user'@'%' IDENTIFIED BY 'integration_pass';"
 wait_until "integration_user synced to ProxySQL" 180 proxysql_user_present integration_user
