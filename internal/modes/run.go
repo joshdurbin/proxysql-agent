@@ -2,6 +2,7 @@ package modes
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net"
 	"os"
@@ -322,6 +323,7 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 
 	var promotionManager *promotion.Manager
 	var txRunner *repository.SQLCTxRunner
+	probeTargetDBs := make(map[string]*sql.DB)
 
 	if cfg.SQL.Enabled {
 		sqlDeps, err := buildSQLDependencies(cfg, logger, metrics)
@@ -333,6 +335,49 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 		txRunner = sqlDeps.TxRunner
 		promotionManager = sqlDeps.PromotionManager
 		provider.promotionReady = true
+
+		configureProbeTarget := func(target, dsn string) error {
+			target = strings.TrimSpace(strings.ToLower(target))
+			dsn = strings.TrimSpace(dsn)
+			if target == "" || dsn == "" {
+				return nil
+			}
+			db, err := sql.Open(cfg.SQL.Driver, dsn)
+			if err != nil {
+				return fmt.Errorf("open %s probe target dsn: %w", target, err)
+			}
+			db.SetMaxOpenConns(2)
+			db.SetMaxIdleConns(2)
+			db.SetConnMaxLifetime(cfg.SQL.ConnMaxLifetime)
+
+			pingCtx, cancel := context.WithTimeout(ctx, cfg.SQL.OperationTimeout)
+			err = db.PingContext(pingCtx)
+			cancel()
+			if err != nil {
+				_ = db.Close()
+				return fmt.Errorf("ping %s probe target dsn: %w", target, err)
+			}
+
+			probeTargetDBs[target] = db
+			logger.Info().Str("target", target).Msg("configured dedicated health probe sql target")
+			return nil
+		}
+		if err := configureProbeTarget("read_write", cfg.Health.ProbeTargets.ReadWriteDSN); err != nil {
+			return err
+		}
+		if err := configureProbeTarget("read_only", cfg.Health.ProbeTargets.ReadOnlyDSN); err != nil {
+			return err
+		}
+		defer func() {
+			for target, db := range probeTargetDBs {
+				if db == nil {
+					continue
+				}
+				if err := db.Close(); err != nil {
+					logger.Warn().Err(err).Str("target", target).Msg("failed to close dedicated health probe sql target")
+				}
+			}
+		}()
 	}
 
 	if cfg.SQL.Enabled && len(cfg.Health.QueryProbes) > 0 {
@@ -351,7 +396,16 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 			for _, probe := range cfg.Health.QueryProbes {
 				start := time.Now()
 				probeCtx, cancel := context.WithTimeout(ctx, probe.Timeout)
-				rows, err := provider.sqlClient.QueryContext(probeCtx, probe.Query)
+				target := strings.TrimSpace(strings.ToLower(probe.Target))
+				var rows *sql.Rows
+				var err error
+				if probeDB, exists := probeTargetDBs[target]; exists {
+					rows, err = probeDB.QueryContext(probeCtx, probe.Query)
+				} else if provider.sqlClient != nil {
+					rows, err = provider.sqlClient.QueryContext(probeCtx, probe.Query)
+				} else {
+					err = fmt.Errorf("sql client is not configured for query probe target %q", probe.Target)
+				}
 				if rows != nil {
 					_ = rows.Close()
 				}

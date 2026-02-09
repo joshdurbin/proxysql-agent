@@ -8,7 +8,6 @@ OUT ?= $(OUT_DIR)/$(BINARY)
 
 CONFIG ?= configs/example-agent.yaml
 MODE ?= agent
-HTTP_ADDR ?= :8080
 
 COMPOSE_FILE ?= test/integration/docker-compose.yml
 SQLC_SCRIPT ?= scripts/generate-sqlc.sh
@@ -27,12 +26,12 @@ build: ## Build the proxysql-agent binary.
 	$(GO) build -o $(OUT) $(CMD)
 
 .PHONY: run-agent
-run-agent: ## Run agent mode using CONFIG and HTTP_ADDR.
-	$(GO) run $(CMD) agent --config $(CONFIG) --http-addr $(HTTP_ADDR)
+run-agent: ## Run agent mode using CONFIG.
+	$(GO) run $(CMD) agent --config $(CONFIG)
 
 .PHONY: run-stats
-run-stats: ## Run stats mode using CONFIG and HTTP_ADDR.
-	$(GO) run $(CMD) stats --config $(CONFIG) --http-addr $(HTTP_ADDR)
+run-stats: ## Run stats mode using CONFIG.
+	$(GO) run $(CMD) stats --config $(CONFIG)
 
 .PHONY: validate-config
 validate-config: ## Validate CONFIG for MODE (agent|stats).

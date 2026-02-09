@@ -240,3 +240,6 @@ health:
       target: read_only
       query: "SELECT @@read_only"
       timeout: 2s
+  probe_targets:
+    read_write_dsn: ""
+    read_only_dsn: ""

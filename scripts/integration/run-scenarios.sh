@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPOSE_FILE="$ROOT_DIR/test/integration/docker-compose.yml"
+CLUSTER_NAME="${CLUSTER_NAME:-db-store-1}"
 
 if docker compose version >/dev/null 2>&1; then
   COMPOSE_CMD=(docker compose)
@@ -35,7 +36,7 @@ echo "[integration] created integration_user; wait for user sync interval and ve
 echo "  mysql -h127.0.0.1 -P6032 -uadmin -padmin -e \"SELECT username FROM mysql_users WHERE username='integration_user'\""
 
 echo "[integration] scenario 3: query rule kv update"
-compose exec -T consul consul kv put proxysql/query-rules/by-db-cluster/integration-rule \
+compose exec -T consul consul kv put "proxysql/query-rules/by-db-cluster/${CLUSTER_NAME}/integration-rule" \
   'active: true
 match_digest: "^SELECT 1$"
 destination_hostgroup: 2

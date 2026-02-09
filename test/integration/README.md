@@ -33,7 +33,7 @@ Run scenarios via `scripts/integration/run-scenarios.sh` after starting the stac
 - Modify `weight`/`max_connections` metadata and verify `mysql_servers` changes.
 
 4. User churn:
-- Add/remove MySQL users on writer and validate ProxySQL `mysql_users` sync with retention.
+- Add/remove MySQL users on writer and validate ProxySQL `mysql_users` immediate sync.
 
 5. Query rule KV update:
 - Write rule payload under `proxysql/query-rules/by-db-cluster` and verify ProxySQL `mysql_query_rules`.

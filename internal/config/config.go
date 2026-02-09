@@ -136,10 +136,16 @@ type QueryProbeConfig struct {
 	Timeout time.Duration `yaml:"timeout"`
 }
 
+type HealthProbeTargetsConfig struct {
+	ReadWriteDSN string `yaml:"read_write_dsn"`
+	ReadOnlyDSN  string `yaml:"read_only_dsn"`
+}
+
 type HealthConfig struct {
-	ConfigStalenessThreshold     time.Duration      `yaml:"config_staleness_threshold"`
-	FailOnLocalConsulMaintenance bool               `yaml:"fail_on_local_consul_maintenance"`
-	QueryProbes                  []QueryProbeConfig `yaml:"query_probes"`
+	ConfigStalenessThreshold     time.Duration            `yaml:"config_staleness_threshold"`
+	FailOnLocalConsulMaintenance bool                     `yaml:"fail_on_local_consul_maintenance"`
+	QueryProbes                  []QueryProbeConfig       `yaml:"query_probes"`
+	ProbeTargets                 HealthProbeTargetsConfig `yaml:"probe_targets"`
 }
 
 type ResilienceConfig struct {
@@ -319,6 +325,10 @@ func Default(mode Mode) Config {
 			ConfigStalenessThreshold:     envDurationOrDefault("PROXYSQL_AGENT_HEALTH_CONFIG_STALENESS_THRESHOLD", 2*time.Minute),
 			FailOnLocalConsulMaintenance: envBoolOrDefault("PROXYSQL_AGENT_HEALTH_FAIL_ON_LOCAL_CONSUL_MAINTENANCE", false),
 			QueryProbes:                  []QueryProbeConfig{},
+			ProbeTargets: HealthProbeTargetsConfig{
+				ReadWriteDSN: strings.TrimSpace(os.Getenv("PROXYSQL_AGENT_HEALTH_PROBE_READ_WRITE_DSN")),
+				ReadOnlyDSN:  strings.TrimSpace(os.Getenv("PROXYSQL_AGENT_HEALTH_PROBE_READ_ONLY_DSN")),
+			},
 		},
 		Resilience: ResilienceConfig{
 			ProxySQL: retry,
@@ -559,8 +569,16 @@ func (c Config) Redacted() map[string]any {
 		"user_sync":               c.UserSync,
 		"server_sync":             c.ServerSync,
 		"sync_intervals":          c.SyncIntervals,
-		"health":                  c.Health,
-		"resilience":              c.Resilience,
+		"health": map[string]any{
+			"config_staleness_threshold":       c.Health.ConfigStalenessThreshold,
+			"fail_on_local_consul_maintenance": c.Health.FailOnLocalConsulMaintenance,
+			"query_probes":                     c.Health.QueryProbes,
+			"probe_targets": map[string]any{
+				"read_write_dsn": redactDSN(c.Health.ProbeTargets.ReadWriteDSN),
+				"read_only_dsn":  redactDSN(c.Health.ProbeTargets.ReadOnlyDSN),
+			},
+		},
+		"resilience": c.Resilience,
 		"sql": map[string]any{
 			"enabled":           c.SQL.Enabled,
 			"driver":            c.SQL.Driver,

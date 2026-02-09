@@ -135,6 +135,10 @@ func Sample(mode Mode) Config {
 					Timeout: 2 * time.Second,
 				},
 			},
+			ProbeTargets: HealthProbeTargetsConfig{
+				ReadWriteDSN: "",
+				ReadOnlyDSN:  "",
+			},
 		},
 		Resilience: ResilienceConfig{
 			ProxySQL: retry,
