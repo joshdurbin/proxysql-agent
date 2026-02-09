@@ -690,10 +690,25 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 				}
 
 				started := time.Now()
-				desired, err := queryrulesreconcile.ParseKVPolicies(cfg.QueryCachePrefix, cfg.ClusterName, latestKVPairs)
+				desired, parseIssues, err := queryrulesreconcile.ParseKVPolicies(cfg.QueryCachePrefix, cfg.ClusterName, latestKVPairs)
 				if err != nil {
 					metrics.ObserveReconcile("query_rules", time.Since(started), false)
 					consulLogger.Error().Err(err).Str("trigger", trigger).Msg("failed to parse query rule policies from consul kv payload")
+					return
+				}
+				metrics.SetKnownCount("query_rule_parse_issues", len(parseIssues))
+				if len(parseIssues) > 0 {
+					consulLogger.Warn().
+						Str("trigger", trigger).
+						Int("issue_count", len(parseIssues)).
+						Strs("issues", parseIssues).
+						Msg("query rule policy parsing issues detected; invalid policies were skipped")
+				}
+				if len(parseIssues) > 0 && len(desired.Rules) == 0 && len(latestKVPairs) > 0 {
+					metrics.ObserveReconcile("query_rules", time.Since(started), false)
+					consulLogger.Error().
+						Str("trigger", trigger).
+						Msg("skipping query rule reconcile because all discovered policies were invalid")
 					return
 				}
 				metrics.SetKnownCount("kv_pairs", len(latestKVPairs))

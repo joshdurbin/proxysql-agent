@@ -36,17 +36,18 @@ type DesiredState struct {
 	Rules []proxysqlsqlc.UpsertMainMySQLQueryRuleParams
 }
 
-func ParseKVPolicies(prefix, clusterName string, pairs []consulwatch.KVPair) (DesiredState, error) {
+func ParseKVPolicies(prefix, clusterName string, pairs []consulwatch.KVPair) (DesiredState, []string, error) {
 	prefix = strings.TrimSpace(prefix)
 	clusterName = strings.TrimSpace(clusterName)
 	if prefix == "" {
-		return DesiredState{}, fmt.Errorf("query rules prefix cannot be empty")
+		return DesiredState{}, nil, fmt.Errorf("query rules prefix cannot be empty")
 	}
 	if clusterName == "" {
-		return DesiredState{}, fmt.Errorf("cluster name cannot be empty")
+		return DesiredState{}, nil, fmt.Errorf("cluster name cannot be empty")
 	}
 
 	desired := DesiredState{Rules: make([]proxysqlsqlc.UpsertMainMySQLQueryRuleParams, 0, len(pairs))}
+	issues := make([]string, 0)
 	assigned := make(map[int32]string, len(pairs))
 	type candidatePair struct {
 		key      string
@@ -96,10 +97,12 @@ func ParseKVPolicies(prefix, clusterName string, pairs []consulwatch.KVPair) (De
 		payload := candidate.value
 		var policy PolicyRule
 		if err := yaml.Unmarshal([]byte(payload), &policy); err != nil {
-			return DesiredState{}, fmt.Errorf("parse query rule policy %q: %w", key, err)
+			issues = append(issues, fmt.Sprintf("parse query rule policy %q: %v", key, err))
+			continue
 		}
 		if strings.TrimSpace(policy.Digest) == "" && strings.TrimSpace(policy.MatchDigest) == "" && strings.TrimSpace(policy.Username) == "" && strings.TrimSpace(policy.ProxyAddr) == "" {
-			return DesiredState{}, fmt.Errorf("query rule policy %q must set at least one of digest, match_digest, username, or proxy_addr", key)
+			issues = append(issues, fmt.Sprintf("query rule policy %q must set at least one of digest, match_digest, username, or proxy_addr", key))
+			continue
 		}
 
 		basis := key
@@ -140,7 +143,7 @@ func ParseKVPolicies(prefix, clusterName string, pairs []consulwatch.KVPair) (De
 		return desired.Rules[i].RuleID < desired.Rules[j].RuleID
 	})
 
-	return desired, nil
+	return desired, issues, nil
 }
 
 func relativePolicyKey(prefix, key string) (string, bool) {

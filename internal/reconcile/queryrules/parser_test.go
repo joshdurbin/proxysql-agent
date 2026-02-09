@@ -36,13 +36,19 @@ comment: "rule b"
 		},
 	}
 
-	first, err := ParseKVPolicies("proxysql/query-rules/by-db-cluster", "db-store-1", pairs)
+	first, issues, err := ParseKVPolicies("proxysql/query-rules/by-db-cluster", "db-store-1", pairs)
 	if err != nil {
 		t.Fatalf("parse first: %v", err)
 	}
-	second, err := ParseKVPolicies("proxysql/query-rules/by-db-cluster", "db-store-1", pairs)
+	if len(issues) != 0 {
+		t.Fatalf("expected no parse issues, got %v", issues)
+	}
+	second, issues, err := ParseKVPolicies("proxysql/query-rules/by-db-cluster", "db-store-1", pairs)
 	if err != nil {
 		t.Fatalf("parse second: %v", err)
+	}
+	if len(issues) != 0 {
+		t.Fatalf("expected no parse issues on second parse, got %v", issues)
 	}
 
 	if len(first.Rules) != 2 {
@@ -63,7 +69,7 @@ comment: "rule b"
 	}
 }
 
-func TestParseKVPoliciesRejectsInvalidSelector(t *testing.T) {
+func TestParseKVPoliciesSkipsInvalidSelector(t *testing.T) {
 	t.Parallel()
 
 	pairs := []consulwatch.KVPair{
@@ -73,12 +79,18 @@ func TestParseKVPoliciesRejectsInvalidSelector(t *testing.T) {
 		},
 	}
 
-	_, err := ParseKVPolicies("proxysql/query-rules/by-db-cluster", "db-store-1", pairs)
-	if err == nil {
-		t.Fatal("expected error")
-	}
-	if !strings.Contains(err.Error(), "must set at least one") {
+	desired, issues, err := ParseKVPolicies("proxysql/query-rules/by-db-cluster", "db-store-1", pairs)
+	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if got, want := len(desired.Rules), 0; got != want {
+		t.Fatalf("rule count mismatch: got %d want %d", got, want)
+	}
+	if got, want := len(issues), 1; got != want {
+		t.Fatalf("issue count mismatch: got %d want %d", got, want)
+	}
+	if !strings.Contains(issues[0], "must set at least one") {
+		t.Fatalf("unexpected issue text: %q", issues[0])
 	}
 }
 
@@ -115,9 +127,12 @@ apply: true
 		},
 	}
 
-	desired, err := ParseKVPolicies("proxysql/query-rules/by-db-cluster", "db-store-1", pairs)
+	desired, issues, err := ParseKVPolicies("proxysql/query-rules/by-db-cluster", "db-store-1", pairs)
 	if err != nil {
 		t.Fatalf("parse query rules: %v", err)
+	}
+	if len(issues) != 0 {
+		t.Fatalf("expected no parse issues, got %v", issues)
 	}
 	if got, want := len(desired.Rules), 1; got != want {
 		t.Fatalf("rule count mismatch: got %d want %d", got, want)
@@ -127,5 +142,42 @@ apply: true
 	}
 	if !strings.Contains(desired.Rules[0].Comment, "db-store-1/rule-a") {
 		t.Fatalf("unexpected managed comment: %q", desired.Rules[0].Comment)
+	}
+}
+
+func TestParseKVPoliciesReturnsValidRulesWhenSomeEntriesAreInvalid(t *testing.T) {
+	t.Parallel()
+
+	pairs := []consulwatch.KVPair{
+		{
+			Key: "proxysql/query-rules/by-db-cluster/db-store-1/good",
+			Value: []byte(`
+active: true
+match_digest: "^SELECT 1$"
+destination_hostgroup: 2
+apply: true
+`),
+		},
+		{
+			Key: "proxysql/query-rules/by-db-cluster/db-store-1/bad",
+			Value: []byte(`
+active: true
+comment: "missing selectors"
+`),
+		},
+	}
+
+	desired, issues, err := ParseKVPolicies("proxysql/query-rules/by-db-cluster", "db-store-1", pairs)
+	if err != nil {
+		t.Fatalf("parse query rules: %v", err)
+	}
+	if got, want := len(desired.Rules), 1; got != want {
+		t.Fatalf("rule count mismatch: got %d want %d", got, want)
+	}
+	if got, want := len(issues), 1; got != want {
+		t.Fatalf("issue count mismatch: got %d want %d", got, want)
+	}
+	if !strings.Contains(issues[0], "must set at least one") {
+		t.Fatalf("unexpected issue text: %q", issues[0])
 	}
 }
