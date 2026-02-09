@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -64,6 +66,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, desired DesiredState) (Summa
 	}
 
 	desired = r.applyDisappearancePolicy(current, desired)
+	desired = r.applyRuntimeRolePolicies(current, desired)
 
 	plan, summary := BuildPlan(current, desired)
 	if len(plan.Operations) == 0 {
@@ -95,6 +98,10 @@ func (r *Reconciler) readCurrentState(ctx context.Context) (CurrentState, error)
 		current.Servers, err = q.ListMainMySQLServers(txCtx)
 		if err != nil {
 			return fmt.Errorf("list mysql_servers: %w", err)
+		}
+		current.RuntimeServers, err = q.ListRuntimeMySQLServers(txCtx)
+		if err != nil {
+			return fmt.Errorf("list runtime_mysql_servers: %w", err)
 		}
 
 		current.ReplicationHostgroups, err = q.ListMainMySQLReplicationHostgroups(txCtx)
@@ -237,5 +244,137 @@ func (r *Reconciler) pruneMissingState(current CurrentState, desired DesiredStat
 		if _, inDesired := desiredKeys[key]; inDesired {
 			delete(r.missingSince, key)
 		}
+	}
+}
+
+func (r *Reconciler) applyRuntimeRolePolicies(current CurrentState, desired DesiredState) DesiredState {
+	if len(desired.RolePolicies) == 0 || len(current.RuntimeServers) == 0 {
+		return desired
+	}
+
+	desiredIndex := make(map[serverKey]int, len(desired.Servers))
+	for i, row := range desired.Servers {
+		desiredIndex[serverKey{
+			HostgroupID: row.HostgroupID,
+			Hostname:    row.Hostname,
+			Port:        row.Port,
+		}] = i
+	}
+
+	currentMainByKey := make(map[serverKey]proxysqlsqlc.MysqlServer, len(current.Servers))
+	for _, row := range current.Servers {
+		currentMainByKey[serverKey{
+			HostgroupID: row.HostgroupID,
+			Hostname:    row.Hostname,
+			Port:        row.Port,
+		}] = row
+	}
+
+	runtimeOnlineByHostgroup := make(map[int32][]proxysqlsqlc.RuntimeMysqlServer)
+	for _, row := range current.RuntimeServers {
+		if !strings.EqualFold(strings.TrimSpace(row.Status), "ONLINE") {
+			continue
+		}
+		runtimeOnlineByHostgroup[row.HostgroupID] = append(runtimeOnlineByHostgroup[row.HostgroupID], row)
+	}
+	for hostgroupID := range runtimeOnlineByHostgroup {
+		rows := runtimeOnlineByHostgroup[hostgroupID]
+		sort.Slice(rows, func(i, j int) bool {
+			if rows[i].Hostname != rows[j].Hostname {
+				return rows[i].Hostname < rows[j].Hostname
+			}
+			return rows[i].Port < rows[j].Port
+		})
+		runtimeOnlineByHostgroup[hostgroupID] = rows
+	}
+
+	for _, replication := range desired.ReplicationHostgroups {
+		pair := replicationHostgroupKey{
+			WriterHostgroup: replication.WriterHostgroup,
+			ReaderHostgroup: replication.ReaderHostgroup,
+		}
+		policy, exists := desired.RolePolicies[pair]
+		if !exists {
+			continue
+		}
+
+		writerRows := runtimeOnlineByHostgroup[pair.WriterHostgroup]
+		if len(writerRows) == 0 {
+			continue
+		}
+		activeWriter := writerRows[0]
+
+		writerKey := serverKey{
+			HostgroupID: pair.WriterHostgroup,
+			Hostname:    activeWriter.Hostname,
+			Port:        activeWriter.Port,
+		}
+		writerIdx, foundWriter := desiredIndex[writerKey]
+		if !foundWriter {
+			desired.Servers = append(desired.Servers, buildDesiredRowFromRuntimeOrMain(writerKey, activeWriter, currentMainByKey))
+			writerIdx = len(desired.Servers) - 1
+			desiredIndex[writerKey] = writerIdx
+		}
+		desired.Servers[writerIdx].Status = "ONLINE"
+		desired.Servers[writerIdx].Weight = policy.WriterWeight
+		desired.Servers[writerIdx].MaxReplicationLag = policy.WriterMaxReplicationLag
+
+		readerActiveKey := serverKey{
+			HostgroupID: pair.ReaderHostgroup,
+			Hostname:    activeWriter.Hostname,
+			Port:        activeWriter.Port,
+		}
+		if readerActiveIdx, foundReaderActive := desiredIndex[readerActiveKey]; foundReaderActive {
+			desired.Servers[readerActiveIdx].Weight = policy.WriterWeight
+			desired.Servers[readerActiveIdx].MaxReplicationLag = policy.WriterMaxReplicationLag
+		}
+
+		for _, readerRow := range runtimeOnlineByHostgroup[pair.ReaderHostgroup] {
+			if readerRow.Hostname == activeWriter.Hostname && readerRow.Port == activeWriter.Port {
+				continue
+			}
+			readerKey := serverKey{
+				HostgroupID: pair.ReaderHostgroup,
+				Hostname:    readerRow.Hostname,
+				Port:        readerRow.Port,
+			}
+			readerIdx, foundReader := desiredIndex[readerKey]
+			if !foundReader {
+				continue
+			}
+			desired.Servers[readerIdx].Weight = policy.ReaderWeight
+			desired.Servers[readerIdx].MaxReplicationLag = policy.ReaderMaxReplicationLag
+		}
+	}
+
+	sortServers(desired.Servers)
+	return desired
+}
+
+func buildDesiredRowFromRuntimeOrMain(key serverKey, runtime proxysqlsqlc.RuntimeMysqlServer, currentMainByKey map[serverKey]proxysqlsqlc.MysqlServer) proxysqlsqlc.UpsertMainMySQLServerParams {
+	if row, exists := currentMainByKey[key]; exists {
+		return proxysqlsqlc.UpsertMainMySQLServerParams{
+			HostgroupID:       row.HostgroupID,
+			Hostname:          row.Hostname,
+			Port:              row.Port,
+			Status:            row.Status,
+			Weight:            row.Weight,
+			MaxConnections:    row.MaxConnections,
+			MaxReplicationLag: row.MaxReplicationLag,
+			UseSsl:            row.UseSsl,
+			Comment:           row.Comment,
+		}
+	}
+
+	return proxysqlsqlc.UpsertMainMySQLServerParams{
+		HostgroupID:       key.HostgroupID,
+		Hostname:          runtime.Hostname,
+		Port:              runtime.Port,
+		Status:            runtime.Status,
+		Weight:            runtime.Weight,
+		MaxConnections:    runtime.MaxConnections,
+		MaxReplicationLag: runtime.MaxReplicationLag,
+		UseSsl:            runtime.UseSsl,
+		Comment:           runtime.Comment,
 	}
 }

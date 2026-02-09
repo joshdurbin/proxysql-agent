@@ -13,6 +13,7 @@ import (
 
 type CurrentState struct {
 	Servers               []proxysqlsqlc.MysqlServer
+	RuntimeServers        []proxysqlsqlc.RuntimeMysqlServer
 	ReplicationHostgroups []proxysqlsqlc.MysqlReplicationHostgroup
 	HostgroupAttributes   []proxysqlsqlc.MysqlHostgroupAttribute
 }

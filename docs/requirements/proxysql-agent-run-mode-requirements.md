@@ -151,6 +151,7 @@ Policy config (file or env):
 - `frontend_limits.regex_rules[]` (regex + max connections + default hostgroup override)
 - `user_sync.writer_priority` (optional hint; if enabled, prefers writer-first ordering strategy when available)
 - `sync_intervals` (service watch fallback, user sync, full reconcile)
+- `consul.topology_kv_prefix` (watched as `<prefix>/<cluster_name>` to react quickly to orchestrator failover events)
 - `query_cache` policy source path/prefix
 - `promote.save_to_disk` (bool)
 - `health.config_staleness_threshold`

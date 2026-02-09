@@ -21,9 +21,10 @@ Migrate from `consul-template` rendered ProxySQL config to continuous `proxysql-
 - `max_connections`
 - `max_replication_lag`
 - optional: `check_type`, `max_writers_in_group`, `maintenance_mode`, `use_ssl`
-3. MySQL source user exists with permissions to read `mysql.user`.
-4. ProxySQL admin credentials available for agent writes.
-5. Monitoring is set for:
+3. Consul KV path `<consul.topology_kv_prefix>/<cluster_name>` is available for orchestrator topology signals.
+4. MySQL source user exists with permissions to read `mysql.user`.
+5. ProxySQL admin credentials available for agent writes.
+6. Monitoring is set for:
 - `/healthz`
 - `/readyz`
 - `/metrics`

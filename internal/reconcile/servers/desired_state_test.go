@@ -14,10 +14,15 @@ func TestBuildDesiredState(t *testing.T) {
 	proliferation := config.HostgroupProliferationConfig{
 		Pools: []config.HostgroupPoolConfig{
 			{
-				Name:            "services",
-				WriterHostgroup: 1,
-				ReaderHostgroup: 2,
-				MaxConnections:  300,
+				Name:             "services",
+				WriterHostgroup:  1,
+				ReaderHostgroup:  2,
+				MaxConnections:   300,
+				RoleRebalance:    true,
+				WriterWeight:     1,
+				ReaderWeight:     1000000,
+				WriterMaxReplLag: 0,
+				ReaderMaxReplLag: 300,
 			},
 			{
 				Name:            "storeuser_rg1",
@@ -80,6 +85,19 @@ func TestBuildDesiredState(t *testing.T) {
 	}
 	if got, want := len(desired.HostgroupAttributes), 3; got != want {
 		t.Fatalf("hostgroup attribute count mismatch: got %d want %d", got, want)
+	}
+	if got, want := len(desired.RolePolicies), 1; got != want {
+		t.Fatalf("role policy count mismatch: got %d want %d", got, want)
+	}
+	policy, ok := desired.RolePolicies[replicationHostgroupKey{WriterHostgroup: 1, ReaderHostgroup: 2}]
+	if !ok {
+		t.Fatal("expected role policy for services hostgroup pair")
+	}
+	if got, want := policy.ReaderWeight, int32(1000000); got != want {
+		t.Fatalf("reader weight mismatch: got %d want %d", got, want)
+	}
+	if got, want := policy.ReaderMaxReplicationLag, int32(300); got != want {
+		t.Fatalf("reader max replication lag mismatch: got %d want %d", got, want)
 	}
 
 	if got, want := desired.ReplicationHostgroups[0].CheckType, "read_only"; got != want {

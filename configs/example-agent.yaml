@@ -11,6 +11,7 @@ consul:
   datacenter: ""
   wait_time: 30s
   error_backoff: 2s
+  topology_kv_prefix: "mysql/source"
   agent_service_name: "proxysql-agent"
   agent_peer_service: "proxysql-agent"
   agent_service_id: ""
@@ -61,46 +62,86 @@ hostgroup_proliferation:
       writer_hostgroup: 1
       reader_hostgroup: 2
       max_connections: 300
+      role_rebalance: true
+      writer_weight: 1
+      reader_weight: 1000000
+      writer_max_replication_lag: 0
+      reader_max_replication_lag: 0
       service_classes: ["services"]
     - name: storeuser
       writer_hostgroup: 3
       reader_hostgroup: 4
       max_connections: 300
+      role_rebalance: true
+      writer_weight: 1
+      reader_weight: 1000000
+      writer_max_replication_lag: 0
+      reader_max_replication_lag: 0
       usernames: ["storeuser"]
     - name: storeuser_rg1
       writer_hostgroup: 5
       reader_hostgroup: 6
       max_connections: 300
+      role_rebalance: true
+      writer_weight: 1
+      reader_weight: 1000000
+      writer_max_replication_lag: 0
+      reader_max_replication_lag: 0
       usernames: ["storeuser_rg1"]
       init_connect: "SET RESOURCE GROUP rg1;"
     - name: storeuser_rg2
       writer_hostgroup: 7
       reader_hostgroup: 8
       max_connections: 300
+      role_rebalance: true
+      writer_weight: 1
+      reader_weight: 1000000
+      writer_max_replication_lag: 0
+      reader_max_replication_lag: 0
       usernames: ["storeuser_rg2"]
       init_connect: "SET RESOURCE GROUP rg2;"
     - name: storeuser_rg3
       writer_hostgroup: 9
       reader_hostgroup: 10
       max_connections: 300
+      role_rebalance: true
+      writer_weight: 1
+      reader_weight: 1000000
+      writer_max_replication_lag: 0
+      reader_max_replication_lag: 0
       usernames: ["storeuser_rg3"]
       init_connect: "SET RESOURCE GROUP rg3;"
     - name: storeuser_restricted
       writer_hostgroup: 11
       reader_hostgroup: 12
       max_connections: 300
+      role_rebalance: true
+      writer_weight: 1
+      reader_weight: 1000000
+      writer_max_replication_lag: 0
+      reader_max_replication_lag: 0
       usernames: ["storeuser_restricted"]
       init_connect: "SET RESOURCE GROUP restricted;"
     - name: storeuser_penalty
       writer_hostgroup: 13
       reader_hostgroup: 14
       max_connections: 80
+      role_rebalance: true
+      writer_weight: 1
+      reader_weight: 1000000
+      writer_max_replication_lag: 0
+      reader_max_replication_lag: 300
       usernames: ["storeuser_penalty"]
       init_connect: "SET RESOURCE GROUP penalty;"
     - name: storeuser_isolated
       writer_hostgroup: 15
       reader_hostgroup: 16
       max_connections: 100
+      role_rebalance: true
+      writer_weight: 1
+      reader_weight: 1000000
+      writer_max_replication_lag: 0
+      reader_max_replication_lag: 300
       usernames: ["storeuser_isolated"]
       init_connect: "SET RESOURCE GROUP isolated;"
 

@@ -68,6 +68,11 @@ type HostgroupPoolConfig struct {
 	WriterHostgroup  int      `yaml:"writer_hostgroup"`
 	ReaderHostgroup  int      `yaml:"reader_hostgroup"`
 	MaxConnections   int      `yaml:"max_connections"`
+	RoleRebalance    bool     `yaml:"role_rebalance"`
+	WriterWeight     int      `yaml:"writer_weight"`
+	ReaderWeight     int      `yaml:"reader_weight"`
+	WriterMaxReplLag int      `yaml:"writer_max_replication_lag"`
+	ReaderMaxReplLag int      `yaml:"reader_max_replication_lag"`
 	InitConnect      string   `yaml:"init_connect"`
 	Usernames        []string `yaml:"usernames"`
 	UsernamePatterns []string `yaml:"username_patterns"`
@@ -148,6 +153,7 @@ type ConsulConfig struct {
 	Datacenter            string        `yaml:"datacenter"`
 	WaitTime              time.Duration `yaml:"wait_time"`
 	ErrorBackoff          time.Duration `yaml:"error_backoff"`
+	TopologyKVPrefix      string        `yaml:"topology_kv_prefix"`
 	AgentServiceName      string        `yaml:"agent_service_name"`
 	AgentPeerService      string        `yaml:"agent_peer_service"`
 	AgentServiceID        string        `yaml:"agent_service_id"`
@@ -230,6 +236,7 @@ func Default(mode Mode) Config {
 			Datacenter:            envOrDefault("PROXYSQL_AGENT_CONSUL_DATACENTER", ""),
 			WaitTime:              envDurationOrDefault("PROXYSQL_AGENT_CONSUL_WAIT_TIME", 30*time.Second),
 			ErrorBackoff:          envDurationOrDefault("PROXYSQL_AGENT_CONSUL_ERROR_BACKOFF", 2*time.Second),
+			TopologyKVPrefix:      envOrDefault("PROXYSQL_AGENT_CONSUL_TOPOLOGY_KV_PREFIX", "mysql/source"),
 			AgentServiceName:      envOrDefault("PROXYSQL_AGENT_CONSUL_AGENT_SERVICE_NAME", "proxysql-agent"),
 			AgentPeerService:      envOrDefault("PROXYSQL_AGENT_CONSUL_AGENT_PEER_SERVICE", "proxysql-agent"),
 			AgentServiceID:        strings.TrimSpace(os.Getenv("PROXYSQL_AGENT_CONSUL_AGENT_SERVICE_ID")),
@@ -267,6 +274,7 @@ func Default(mode Mode) Config {
 					WriterHostgroup: 1,
 					ReaderHostgroup: 2,
 					MaxConnections:  300,
+					RoleRebalance:   false,
 				},
 			},
 			ServicesPool: "services",
@@ -611,6 +619,12 @@ func validateConsul(cfg ConsulConfig) error {
 		if strings.TrimSpace(cfg.AgentPeerService) == "" {
 			return errors.New("consul.agent_peer_service cannot be empty when consul.enabled=true")
 		}
+		if strings.TrimSpace(cfg.TopologyKVPrefix) == "" {
+			return errors.New("consul.topology_kv_prefix cannot be empty when consul.enabled=true")
+		}
+		if strings.HasPrefix(strings.TrimSpace(cfg.TopologyKVPrefix), "/") {
+			return errors.New("consul.topology_kv_prefix must not start with '/'")
+		}
 		if strings.TrimSpace(cfg.AgentServiceCheckPath) == "" {
 			return errors.New("consul.agent_service_check_path cannot be empty when consul.enabled=true")
 		}
@@ -718,6 +732,26 @@ func validateHostgroupProliferation(cfg HostgroupProliferationConfig) error {
 		}
 		if pool.MaxConnections <= 0 {
 			return fmt.Errorf("%s.max_connections must be greater than zero", prefix)
+		}
+		if pool.WriterWeight < 0 {
+			return fmt.Errorf("%s.writer_weight cannot be negative", prefix)
+		}
+		if pool.ReaderWeight < 0 {
+			return fmt.Errorf("%s.reader_weight cannot be negative", prefix)
+		}
+		if pool.WriterMaxReplLag < 0 {
+			return fmt.Errorf("%s.writer_max_replication_lag cannot be negative", prefix)
+		}
+		if pool.ReaderMaxReplLag < 0 {
+			return fmt.Errorf("%s.reader_max_replication_lag cannot be negative", prefix)
+		}
+		if pool.RoleRebalance {
+			if pool.WriterWeight <= 0 {
+				return fmt.Errorf("%s.writer_weight must be greater than zero when role_rebalance=true", prefix)
+			}
+			if pool.ReaderWeight <= 0 {
+				return fmt.Errorf("%s.reader_weight must be greater than zero when role_rebalance=true", prefix)
+			}
 		}
 		if _, ok := hostgroups[pool.WriterHostgroup]; ok {
 			return fmt.Errorf("hostgroup id %d is reused across pools", pool.WriterHostgroup)

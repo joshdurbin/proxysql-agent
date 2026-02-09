@@ -441,10 +441,15 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 		serviceChanges := make(chan consulwatch.ServiceChange, 4)
 		peerServiceChanges := make(chan consulwatch.AgentServiceChange, 4)
 		kvChanges := make(chan consulwatch.KVChange, 4)
+		topologyKVChanges := make(chan consulwatch.KVChange, 4)
+		topologyKVPrefix := clusterTopologyKVPrefix(cfg.Consul.TopologyKVPrefix, cfg.ClusterName)
 
 		go watcher.WatchService(ctx, cfg.UpstreamService, consulwatch.WatchConfig{}, serviceChanges)
 		go watcher.WatchAgentService(ctx, cfg.Consul.AgentPeerService, consulwatch.WatchConfig{}, peerServiceChanges)
 		go watcher.WatchKVPrefix(ctx, cfg.QueryCachePrefix, consulwatch.WatchConfig{}, kvChanges)
+		if topologyKVPrefix != "" {
+			go watcher.WatchKVPrefix(ctx, topologyKVPrefix, consulwatch.WatchConfig{}, topologyKVChanges)
+		}
 
 		go func() {
 			var fullReconcileTicker *time.Ticker
@@ -635,6 +640,15 @@ func run(ctx context.Context, cfg config.Config, logger zerolog.Logger) error {
 						Int("pair_count", len(change.Pairs)).
 						Msg("received kv change event")
 					runQueryRuleReconcile("kv-change")
+				case change := <-topologyKVChanges:
+					metrics.IncWatchEvent("topology_kv")
+					consulLogger.Info().
+						Str("watch", "topology_kv").
+						Str("prefix", change.Prefix).
+						Uint64("index", change.Index).
+						Int("pair_count", len(change.Pairs)).
+						Msg("received topology kv change event")
+					runServerReconcile("topology-kv-change")
 				}
 			}
 		}()
@@ -698,6 +712,15 @@ func countActivePeers(clusterName string, nodes []consulwatch.AgentServiceNode) 
 		return 1
 	}
 	return active
+}
+
+func clusterTopologyKVPrefix(basePrefix, clusterName string) string {
+	basePrefix = strings.Trim(strings.TrimSpace(basePrefix), "/")
+	clusterName = strings.Trim(strings.TrimSpace(clusterName), "/")
+	if basePrefix == "" || clusterName == "" {
+		return ""
+	}
+	return basePrefix + "/" + clusterName
 }
 
 func buildAgentServiceRegistration(cfg config.Config) (consulwatch.AgentServiceRegistration, error) {

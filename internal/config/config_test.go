@@ -35,6 +35,7 @@ consul:
   token: "test-acl-token"
   wait_time: 15s
   error_backoff: 2s
+  topology_kv_prefix: "mysql/source"
 mysql_source:
   username: "agent"
   password: "agent-pass"
@@ -180,6 +181,23 @@ func TestValidateRejectsInvalidRegex(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsRoleRebalanceWithoutWeights(t *testing.T) {
+	t.Parallel()
+
+	cfg := Default(ModeAgent)
+	cfg.HostgroupProliferation.Pools[0].RoleRebalance = true
+	cfg.HostgroupProliferation.Pools[0].WriterWeight = 0
+	cfg.HostgroupProliferation.Pools[0].ReaderWeight = 100
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	if !strings.Contains(err.Error(), "writer_weight") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestValidateRejectsInvalidPromotionModuleCombination(t *testing.T) {
 	t.Parallel()
 
@@ -226,6 +244,24 @@ func TestValidateRejectsConsulEnabledWithoutToken(t *testing.T) {
 		t.Fatal("expected validation error")
 	}
 	if !strings.Contains(err.Error(), "consul.token") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestValidateRejectsConsulEnabledWithoutTopologyKVPrefix(t *testing.T) {
+	t.Parallel()
+
+	cfg := Default(ModeAgent)
+	cfg.Consul.Enabled = true
+	cfg.Consul.Address = "127.0.0.1:8500"
+	cfg.Consul.Token = "test-acl-token"
+	cfg.Consul.TopologyKVPrefix = ""
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected validation error")
+	}
+	if !strings.Contains(err.Error(), "consul.topology_kv_prefix") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

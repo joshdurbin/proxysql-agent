@@ -95,3 +95,17 @@ func TestProbeStateFailsWhenLocalConsulMaintenanceEnforced(t *testing.T) {
 		t.Fatal("expected unready state when local consul maintenance is active")
 	}
 }
+
+func TestClusterTopologyKVPrefix(t *testing.T) {
+	t.Parallel()
+
+	if got, want := clusterTopologyKVPrefix("mysql/source", "db-store-1"), "mysql/source/db-store-1"; got != want {
+		t.Fatalf("prefix mismatch: got %q want %q", got, want)
+	}
+	if got := clusterTopologyKVPrefix("/mysql/source/", "/db-store-1/"); got != "mysql/source/db-store-1" {
+		t.Fatalf("normalized prefix mismatch: got %q", got)
+	}
+	if got := clusterTopologyKVPrefix("", "db-store-1"); got != "" {
+		t.Fatalf("expected empty prefix when base is empty, got %q", got)
+	}
+}

@@ -62,6 +62,7 @@ flowchart LR
 
 - Builds desired `mysql_servers`, `mysql_replication_hostgroups`, and `mysql_hostgroup_attributes` from Consul service data plus static hostgroup policy.
 - Relies on ProxySQL replication hostgroup monitoring (`check_type`) to classify backends as writer/reader at runtime.
+- Supports per-pool role rebalance policy (`writer_weight`, `reader_weight`, `writer_max_replication_lag`, `reader_max_replication_lag`) to correct post-failover runtime weight/lag drift.
 - If a server disappears from Consul, it is kept as `OFFLINE_SOFT` for `server_sync.disappearance_ttl` before deletion.
 - If a node/service is in Consul maintenance, target server rows are set to `OFFLINE_SOFT`.
 
@@ -126,6 +127,8 @@ Key sections:
 - `server_sync`
 - `promote`
 - `health`
+
+`consul.topology_kv_prefix` is watched at `<prefix>/<cluster_name>` to trigger server reconcile on orchestrator topology changes.
 
 Upstream DB Consul service metadata contract (required):
 

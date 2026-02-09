@@ -15,6 +15,14 @@ type DesiredState struct {
 	Servers               []proxysqlsqlc.UpsertMainMySQLServerParams
 	ReplicationHostgroups []proxysqlsqlc.UpsertMainMySQLReplicationHostgroupParams
 	HostgroupAttributes   []proxysqlsqlc.UpsertMainMySQLHostgroupAttributeParams
+	RolePolicies          map[replicationHostgroupKey]RolePolicy
+}
+
+type RolePolicy struct {
+	WriterWeight            int32
+	ReaderWeight            int32
+	WriterMaxReplicationLag int32
+	ReaderMaxReplicationLag int32
 }
 
 func BuildDesiredState(clusterName string, nodes []consulwatch.ServiceNode, proliferation config.HostgroupProliferationConfig) (DesiredState, error) {
@@ -40,6 +48,7 @@ func BuildDesiredStateWithPeerCount(clusterName string, nodes []consulwatch.Serv
 		Servers:               make([]proxysqlsqlc.UpsertMainMySQLServerParams, 0, len(activeNodes)*len(proliferation.Pools)),
 		ReplicationHostgroups: make([]proxysqlsqlc.UpsertMainMySQLReplicationHostgroupParams, 0, len(proliferation.Pools)),
 		HostgroupAttributes:   make([]proxysqlsqlc.UpsertMainMySQLHostgroupAttributeParams, 0, len(proliferation.Pools)*2),
+		RolePolicies:          make(map[replicationHostgroupKey]RolePolicy, len(proliferation.Pools)),
 	}
 
 	serverSeen := make(map[serverKey]struct{}, len(activeNodes)*len(proliferation.Pools))
@@ -53,6 +62,17 @@ func BuildDesiredStateWithPeerCount(clusterName string, nodes []consulwatch.Serv
 			Comment:         fmt.Sprintf("%s-%s", clusterName, pool.Name),
 		}
 		desired.ReplicationHostgroups = append(desired.ReplicationHostgroups, replication)
+		if pool.RoleRebalance {
+			desired.RolePolicies[replicationHostgroupKey{
+				WriterHostgroup: replication.WriterHostgroup,
+				ReaderHostgroup: replication.ReaderHostgroup,
+			}] = RolePolicy{
+				WriterWeight:            int32(pool.WriterWeight),
+				ReaderWeight:            int32(pool.ReaderWeight),
+				WriterMaxReplicationLag: int32(pool.WriterMaxReplLag),
+				ReaderMaxReplicationLag: int32(pool.ReaderMaxReplLag),
+			}
+		}
 
 		writerAttr := proxysqlsqlc.UpsertMainMySQLHostgroupAttributeParams{
 			HostgroupID:         int32(pool.WriterHostgroup),
