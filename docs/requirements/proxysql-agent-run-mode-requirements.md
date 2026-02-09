@@ -1,404 +1,223 @@
-# proxysql-agent Run-Mode Requirements and Build Plan
+# proxysql-agent Consolidated Requirements
 
-Date: 2026-02-07  
-Project: `proxysql-agent`
+Date: 2026-02-09  
+Status: Agreed baseline (distilled from requirement + implementation conversations)
 
-## 1. Objective
-Build a Go service (`proxysql-agent`) that runs alongside ProxySQL and continuously configures ProxySQL from live control-plane data, replacing file rendering via consul-template.
+## 1. Purpose and Scope
 
-Primary outcomes:
-- ProxySQL backend server topology and capacity are reconciled from Consul service catalog data.
-- ProxySQL users are reconciled from MySQL (database is source of truth).
-- Query caching/routing rules are reconciled from Consul KV/service metadata policy.
-- Runtime promotion (`LOAD ... TO RUNTIME`) is safely and consistently managed by the agent.
-- Hostgroup proliferation/pool segmentation is driven by static agent policy.
-- No `bc-*` Go libraries are used.
+Build `proxysql-agent` as a Go service that runs beside ProxySQL and continuously reconciles ProxySQL configuration from external control-plane state.
 
-## 2. Scope for First Pass
-In scope:
+Primary goal:
+- Replace rendered static file workflows (`consul-template` + manual/scripted reload paths) with an active, resilient agent.
+
+In scope for first pass:
 - MySQL backends only.
-- ProxySQL admin interface automation.
-- Consul service and KV watchers.
-- Periodic MySQL user sync to ProxySQL users.
-- Static policy support in agent config (front-end limits, regex/default user policies).
+- ProxySQL admin interface (MySQL protocol) automation.
+- Consul service and KV watching.
+- User synchronization from MySQL to ProxySQL.
+- Query rule/cache reconciliation.
+- Health and stats surfaces for operations and LBs.
 
-Out of scope (first pass):
+Out of scope for first pass:
 - PostgreSQL backend routing.
-- Multi-cluster routing from one ProxySQL cluster to multiple DB clusters.
-- Full replacement of every static `mysql_variables` tuning parameter.
+- One ProxySQL cluster routing to multiple DB clusters.
 
-## 3. Constraints and Inputs
-Hard constraints from requirements:
+## 2. Non-Negotiable Technical Constraints
+
 - Language: Go.
-- Logging: `zerolog`.
-- SQL access layer: `sqlc` for normal SQL operations.
-- Open-source libraries only.
-- Do not use Go libraries whose module names start with `bc-`.
-- Runtime model: one ProxySQL cluster maps 1:1 to one DB cluster.
-- Agent takes an `upstream-service` argument (example: `db-store-1`).
-- Required run-modes: `agent`, `stats`.
-- Existing hostgroup semantics must be preserved: writer/read-write hostgroups are odd-numbered starting at `1`, and reader-only hostgroups are even-numbered starting at `2`.
+- Use open source libraries for major functionality when strong, well-tested options exist.
+- Do not use Go libraries with module names starting with `bc-`.
+- Logging must use `zerolog`.
+- CLI and config parsing must use `cobra` + `viper`.
+- SQL table operations must use `sqlc` where possible.
+- Keep custom raw SQL limited to ProxySQL admin commands not representable via `sqlc`.
+- Use interface boundaries and dependency injection for major components; include `samber/do` in the DI setup.
 
-Observed current state from `sample.config`:
-- `mysql_servers`: 24 entries.
-- `mysql_replication_hostgroups`: 8 entries.
-- `mysql_hostgroup_attributes`: 14 entries.
-- `mysql_query_rules`: 21 entries.
-- `mysql_users`: 51 entries.
-- `scheduler`: 2 external scripts (`update_mysql_servers_cmd`, `split_brain_blocker_cmd`).
+## 3. Topology and Cluster Model
 
-Observed current state from `sample-consul-template.config`:
-- DB node discovery comes from Consul node metadata (`.Meta.cluster`) and service tags.
-- LB read/write addresses are inferred from service metadata (`data-access-mode=r|rw`).
-- Two frontend LB interfaces are used for clients: one read-only path and one read-write path.
-- Hostgroup IDs for resource groups are statically embedded in the template.
-- Runtime behavior currently relies on generated file + ProxySQL loading behavior.
+- One ProxySQL cluster maps 1:1 with one DB cluster.
+- The agent receives an upstream DB service name (for example `db-store-1`), and watches only that cluster's nodes.
+- DB topology is primary/replica (single writer, multiple readers/followers).
+- ProxySQL native replication hostgroup behavior determines writer/reader placement based on ProxySQL monitoring.
+- Agent-side direct `super_read_only` probing is not required and should not be used for role decisions.
 
-User decisions captured (2026-02-07):
-- MySQL user source is MySQL 8.0.40 default system user tables.
-- `mysql_replication_hostgroups.check_type` behavior should match current sample configuration (`read_only`) unless explicitly changed later.
-- Hostgroup proliferation strategy should be statically defined in proxysql-agent configuration.
-- User deletion should reflect MySQL source-of-truth immediately (no local retention cache).
-- User sync should source users from discovered MySQL nodes and reflect state immediately.
-- Current startup uses ProxySQL `--initial`; rollout should include transition toward durable ProxySQL state without `--initial` once agent reconciliation is proven.
+## 4. Required Run Modes and Commands
 
-## 4. Key Technical Findings
-1. ProxySQL admin interface is MySQL protocol, but command handling is ProxySQL-specific and includes non-standard SQL operations (for example `LOAD ... TO RUNTIME`, `SAVE ... TO DISK`).
-2. ProxySQL replication hostgroup behavior is driven by `mysql_replication_hostgroups` and read-only checks (`check_type` supports `read_only`, `super_read_only`, and combinations).
-3. Consul provides blocking query semantics (`X-Consul-Index` + `index`/`wait`), which should be used for efficient watches and low churn.
-4. `sqlc` supports MySQL engine and typed query generation for normal SQL; ProxySQL-specific admin commands likely require a narrow escape hatch because they are not standard DML/DDL.
+Required run modes:
+- `agent`
+- `stats`
 
-Inference: to satisfy “use sqlc” and still support ProxySQL admin commands, we should generate all normal queries with `sqlc` and isolate ProxySQL-only commands in a tiny, audited raw-exec layer.
+Supported utility commands:
+- `validate-config`
+- `sample-config` (writes an example config to disk)
+- `dry-run` helpers as needed
 
-## 5. Target Run-Mode Architecture
-### 5.1 Process model
-Single binary with required run-modes:
-- `proxysql-agent agent`
-- `proxysql-agent stats`
+CLI philosophy:
+- Configuration should come primarily from config file.
+- Runtime flags should be minimal; target is mode selection plus `--config` path (and only essential operational overrides).
 
-`agent` mode starts independent loops:
-- Consul upstream service watcher loop.
-- Consul KV watcher loop (query cache/rules).
-- Periodic user sync loop (MySQL => ProxySQL).
-- Periodic full reconciliation loop (safety net).
-- ProxySQL connectivity supervisor loop (reconnect, retry, backoff, liveness guard).
+## 5. Configuration Requirements
 
-`stats` mode responsibilities:
-- Read ProxySQL stats/runtime tables and emit operational metrics.
-- Expose health/diagnostic outputs without applying configuration mutations.
+Configuration file is the primary contract and must include at least:
+- cluster identity (`cluster_name`).
+- upstream DB Consul service to watch.
+- Consul connectivity and ACL token configuration.
+- ProxySQL admin connectivity and resilience settings.
+- MySQL source connectivity settings for user synchronization, including configurable username/password.
+- hostgroup proliferation policy (static agent policy).
+- front-end limits and regex/default user connection policy.
+- reconciliation intervals and jitter.
+- server disappearance grace period.
+- no-op mode toggle.
+- health endpoint policy toggles.
+- telemetry/export configuration.
 
-Optional utility subcommands:
-- `proxysql-agent validate-config`
-- `proxysql-agent dry-run`
+## 6. Consul Requirements
 
-### 5.2 Core components
-- `internal/config`: load/validate static config and CLI flags.
-- `internal/logging`: zerolog setup and context helpers.
-- `internal/consul`: service + KV clients, blocking-query watch helpers, index handling.
-- `internal/mysqlsource`: connects to upstream MySQL nodes for user/auth data.
-- `internal/proxysql`: sqlc-generated repository for config tables and runtime table reads.
-- `internal/proxysql/promote`: controlled runtime promotion commands.
-- `internal/reconcile`: desired-state builders + diff + apply planners.
-- `internal/metrics`: Prometheus counters/histograms/gauges.
-- `internal/health`: health evaluators for LB probing (config-staleness and sample-query probes).
+### 6.1 Watches
+The agent must watch:
+- Upstream DB service entries (for backend membership + metadata changes).
+- Topology KV path (`mysql/source/<cluster_name>` or configured prefix) to react quickly to failovers managed by orchestrator.
+- `proxysql-agent` peer service entries (for active peer count and maintenance-aware capacity sharing).
+- Local Consul node/service maintenance state when health policy enables that gate.
 
-### 5.3 Desired-state model
-Desired state should be explicit structs and hashable for idempotency:
-- `DesiredServers` (hostgroup, endpoint, weight, max_connections, max_replication_lag, use_ssl).
-- `DesiredReplicationHostgroups` (writer/reader pairs, check_type, optional max_writers policy source).
-- `DesiredUsers` (username, password/hash, default_hostgroup, max_connections, frontend/backend).
-- `DesiredQueryRules` (routing + cache TTL rules).
-- `DesiredHostgroupPools` (pool name, writer/reader hostgroups, per-pool connection policy, optional init_connect).
+Use both:
+- Event-driven watches (blocking query subscriptions).
+- Periodic polling reconciliation as a safety net.
 
-### 5.4 Apply model
-For each reconcile cycle:
-1. Read current config tables from ProxySQL (`main` tables).
-2. Compute diff by table/entity.
-3. Apply changes in deterministic order.
-4. Promote to runtime module-by-module.
-5. Optionally save to disk (policy-driven).
+### 6.2 Service registration
+The agent must register its own Consul service:
+- Service name: `proxysql-agent` (or configured equivalent).
+- Include cluster metadata (`cluster=<cluster_name>`).
+- Include Prometheus discovery tags:
+  - `prometheus:true`
+  - `prometheus-port:<scrape_port>`
+  - `prometheus-path:<scrape_path>`
 
-Recommended promotion order:
-1. `mysql_servers`
-2. `mysql_replication_hostgroups`
-3. `mysql_hostgroup_attributes`
-4. `mysql_users`
-5. `mysql_query_rules`
+### 6.3 Upstream DB metadata contract
+Expected DB service metadata includes:
+- weight
+- max_connections
+- max_replication_lag
+- max_writers_in_group (or equivalent cluster policy source)
+- optional maintenance/in-service signals
 
-Use one in-process apply mutex to avoid overlapping promotions.
+`max_replication_lag` from Consul metadata must be applied into ProxySQL `mysql_servers`.
 
-### 5.5 Health model for TCP load balancers
-Health checks used by TCP LBs must support two dimensions:
-- Config freshness/consistency check: proxy returns healthy only if desired state has been reconciled successfully within configured staleness thresholds.
-- Query probe check: agent runs configured read/write probe queries through expected read-write/read-only paths and reports pass/fail.
+## 7. ProxySQL Ownership and Write Scope
 
-Initial recommendation:
-- Implement health checks inside `agent` mode via HTTP endpoints consumed by LB health checks.
-- Keep an optional future `health` run-mode for one-shot probe execution if an external checker requires CLI execution semantics.
+When write mode is enabled (not no-op), the agent is responsible for reconciling:
+- `mysql_servers`
+- `mysql_replication_hostgroups`
+- `mysql_hostgroup_attributes`
+- `mysql_users`
+- `mysql_query_rules`
 
-## 6. Configuration Contract (Proposed)
-Required runtime inputs:
-- `--config`: path to the primary YAML configuration file.
-- Optional `PROXYSQL_AGENT_*` environment overrides for immutable runtime environments (for example secrets injection), but not as the normal tuning surface.
+Additional behavior:
+- Read `runtime_*` tables for verification/drift detection.
+- Promote changed modules to runtime using ProxySQL admin `LOAD ... TO RUNTIME` commands.
+- Save to disk based on configured policy.
+- Do not write these tables in no-op mode; log intended changes instead.
 
-Policy config (file or env):
-- `cluster_name`
-- `hostgroup_proliferation` (static profile list used to generate N hostgroup pairs from discovered DB backends)
-- `resource_groups` mapping to hostgroup IDs
-- `lb_interfaces.read_write` and `lb_interfaces.read_only` (the two LB frontend IPs/interfaces)
-- `lb_hostgroup_mapping` (explicit odd/even pair mapping, writer/read-write odd IDs and reader even IDs)
-- `frontend_limits.default_max_connections`
-- `frontend_limits.regex_rules[]` (regex + max connections + default hostgroup override)
-- `user_sync.writer_priority` (optional hint; if enabled, prefers writer-first ordering strategy when available)
-- `sync_intervals` (service watch fallback, user sync, full reconcile)
-- `consul.topology_kv_prefix` (watched as `<prefix>/<cluster_name>` to react quickly to orchestrator failover events)
-- `query_cache` policy source path/prefix
-- `promote.save_to_disk` (bool)
-- `health.config_staleness_threshold`
-- `health.query_probes[]`
-- `resilience.proxysql.max_retries`, `resilience.proxysql.backoff`, `resilience.proxysql.jitter`
-- `dry_run` (bool)
+## 8. Reconciliation Requirements
 
-`hostgroup_proliferation` should explicitly define pool segmentation policy, for example:
-- `base_pair_start`: `{writer: 1, reader: 2}`
-- `pair_increment`: `2` (writer/read-write always odd, reader always even)
-- `pools[]`: each pool defines `name`, `writer_hostgroup`, `reader_hostgroup`, `max_connections`, optional `init_connect`, and mapping selectors (username/regex/service class)
-- `services_pool`: dedicated profile for non-storeuser traffic (if enabled)
+The agent must run a full reconciliation loop at a configurable interval, and also reconcile on watch-triggered events.
 
-Consul service metadata contract for DB node services (new/standardized, required to create these services):
-- `cluster` (string; must match agent `upstream-service` cluster context)
-- `weight` (int)
-- `max_connections` (int)
-- `max_replication_lag` (int, seconds)
-- `use_ssl` (bool, optional, default false)
-- `status` (string, optional; e.g. `ONLINE`, `OFFLINE_SOFT`)
-- `check_type` (string; first pass default `read_only`)
-- `max_writers_in_group` (int, cluster-level policy key, can be repeated or moved to KV)
+Reconciliation must:
+- Cover all ProxySQL configuration owned by the agent.
+- Be idempotent.
+- Correct manual/operator drift in memory/runtime tables back to desired state.
+- Be serialized with in-process locking to prevent overlapping apply/promotion cycles.
 
-Optional Consul metadata keys:
-- `role_preference` (optional)
-- `maintenance_mode` (bool; if true, agent should drain/remove from active routing sets)
-- `capacity_class` (string; optional override bucket for policy decisions)
-- `az`/`zone` for topology-aware placement (future)
+### 8.1 Server lifecycle behavior
+- If an upstream DB service/host disappears, keep it for configurable grace period, then remove from ProxySQL tables.
+- If a DB service/host is in Consul maintenance, place it in `OFFLINE_SOFT` (or equivalent non-disruptive drain state).
 
-## 7. Library Plan (OSS, no `bc-*`)
-Recommended libraries:
-- `github.com/hashicorp/consul/api` for service/KV and blocking query support.
-- `github.com/sqlc-dev/sqlc` for generated typed SQL access.
-- `github.com/go-sql-driver/mysql` as `database/sql` driver.
-- `github.com/rs/zerolog` for structured logs.
-- `github.com/prometheus/client_golang` for metrics.
-- `github.com/cenkalti/backoff/v4` for resilient retry policies.
-- `github.com/go-playground/validator/v10` for config validation.
-- `github.com/spf13/cobra` (+ optional `viper`) for CLI/config loading.
+### 8.2 Failover weight/lag rebalance parity
+The agent must reproduce the legacy weight rebalance behavior currently handled by external scripts:
+- After role changes/failovers, enforce configured writer/reader weights.
+- Re-apply configured replication lag thresholds by role.
+- Ensure active writer and replicas in each hostgroup pair have policy-correct values.
 
-Notes:
-- Avoid ORM usage for control-plane correctness and transparent SQL behavior.
-- Keep raw SQL command usage limited to ProxySQL-specific runtime promotion commands.
+This rebalance should run:
+- On topology KV watch events.
+- On periodic reconciliation sweeps (low-frequency guardrail).
 
-## 8. sqlc Strategy for ProxySQL
-Use `sqlc` for:
-- Select/list/find operations over ProxySQL config tables.
-- Insert/update/delete for servers/users/rules/hostgroups where syntax is accepted.
-- Runtime table reads (`runtime_*`) for verification checks.
+## 9. Hostgroup Proliferation and LB Semantics
 
-Use narrow raw `ExecContext` wrappers for:
-- `LOAD MYSQL ... TO RUNTIME`
-- `SAVE MYSQL ... TO DISK`
-- Any ProxySQL-only command not parsable by sqlc/MySQL grammar.
+- Multiple hostgroup pools are required for segmentation/use-case isolation.
+- Proliferation strategy is static config in proxysql-agent (not inferred ad hoc).
+- Writer/read-write hostgroups follow odd numbering; reader hostgroups follow even numbering.
+- Two LB frontend interfaces are expected:
+  - odd interface path serves read-write
+  - even interface path serves read-only
 
-Guardrails:
-- Centralize raw commands in one package.
-- Unit-test command strings.
-- Emit audit logs for every promotion command.
+## 10. User Synchronization Requirements
 
-### 8.1 ProxySQL connection durability and fault tolerance
-The agent must remain alive through transient ProxySQL/admin connectivity failures and should not crash on dropped SQL connections.
+- MySQL is source of truth for users.
+- Source schema: default MySQL 8.0.40 user tables.
+- User sync should prioritize authoritative primary state where applicable.
+- User create/update/delete must be reflected in ProxySQL immediately on sync (no retention cache).
+- Agent-local SQLite state for user retention is not part of design and must not be used.
 
-Required behavior:
-- Connection retries with exponential backoff + jitter for all ProxySQL admin operations.
-- Recreate broken `database/sql` connections/pools automatically.
-- Bound operation timeouts and context cancellation for all queries/promotions.
-- Idempotent reconcile loops so partial failures can be retried safely.
-- Distinguish transient vs terminal errors in logs/metrics.
-- Continue process run-loop even after repeated failures (degraded mode), with clear health signal and alerts.
+## 11. Peer-Aware Backend Connection Limits
 
-## 9. Multi-Step Implementation Plan
-### Step 1: Bootstrap project skeleton
-Deliverables:
-- Go module, CLI scaffold with `agent` and `stats` modes, config loader, zerolog wiring.
-- Health and readiness endpoints.
-- Base resilient SQL client wrapper (timeouts, retries, reconnect supervision).
-Acceptance:
-- `agent` and `stats` modes start and exit cleanly.
+The agent must adjust backend `max_connections` allocation based on active `proxysql-agent` peer count discovered in Consul:
+- Capacity is shared dynamically across in-service peers.
+- If peers enter maintenance/go out of service, remaining peers increase per-node limits proportionally.
+- Works for arbitrary cluster size (not hardcoded to three).
 
-### Step 2: Define config schema and validation
-Deliverables:
-- Typed config structs and validation rules.
-- Example config with regex/default user connection policies.
-- Hostgroup proliferation schema (odd/even writer-reader pairing and pool segmentation).
-- LB interface and health probe policy schema.
-Acceptance:
-- Invalid config fails fast with actionable errors.
+## 12. Health, Telemetry, and Stats Requirements
 
-### Step 3: Build ProxySQL data layer with sqlc
-Deliverables:
-- SQL schema snapshots and query files.
-- Generated queries for relevant ProxySQL tables.
-- Repository interfaces for reconcilers.
-Acceptance:
-- Read/write integration tests against local ProxySQL container pass.
+### 12.1 Health endpoints
+Health must support:
+- config freshness/up-to-date checks.
+- optional query probe checks (query checker behavior).
+- optional failure when local Consul node/service is in maintenance mode.
 
-### Step 4: Implement ProxySQL promotion manager
-Deliverables:
-- Promotion command wrapper and apply transaction orchestration.
-- Module-level promote/save toggles.
-Acceptance:
-- Controlled test updates become visible in runtime tables after promotion.
+This maintenance gate must be configurable.
 
-### Step 5: Implement Consul watcher subsystem
-Deliverables:
-- Service watcher (`/health/service/:service` and/or catalog source).
-- KV watcher for query cache/policy keys.
-- Correct index reset handling for blocking queries.
-- Metadata parser/validator for required DB service metadata keys.
-Acceptance:
-- Simulated Consul updates trigger exactly one reconcile event per change window.
+### 12.2 Metrics and telemetry
+Nearly all components must be metered, including:
+- known counts: DB servers, query rules, users, peers, hostgroup pools.
+- reconciliation cycle outcomes and drift correction counts.
+- per-operation latency across Consul reads/watches, MySQL source reads, ProxySQL reads/writes/promotions, and health probes.
+- component health and degraded state indicators.
+- process/runtime stats for `stats` mode.
 
-### Step 6: Confirm ProxySQL-native topology monitoring integration
-Deliverables:
-- Configure `mysql_replication_hostgroups.check_type` from Consul metadata/policy.
-- Ensure runtime promotion commands are issued so ProxySQL monitors writer/reader changes.
-Acceptance:
-- Fresh ProxySQL node can determine writer/reader placement via ProxySQL monitoring.
+## 13. Resilience and Safety Requirements
 
-### Step 7: Implement server and hostgroup reconciler
-Deliverables:
-- Desired-state builder from Consul metadata + static policy.
-- Diff/apply for `mysql_servers`, `mysql_replication_hostgroups`, `mysql_hostgroup_attributes`.
-Acceptance:
-- Add/remove/weight/max_connections changes in Consul are reflected in ProxySQL runtime.
+- ProxySQL connection drops must not crash the agent.
+- Use retries, backoff, jitter, and reconnect supervision.
+- Bound all DB/Consul operations with context timeouts.
+- Continue operating in degraded mode with explicit health/metrics signals when dependencies fail.
+- Provide no-op mode that logs intended changes without writing to ProxySQL.
 
-### Step 8: Implement MySQL user sync reconciler
-Deliverables:
-- Source-of-truth user fetch from MySQL 8.0.40 system tables.
-- Mapping rules to ProxySQL `mysql_users` including default/regex policy overlays.
-- Safe upsert/delete logic that immediately reflects source-of-truth changes.
-Acceptance:
-- New/changed/removed users in MySQL are reflected in ProxySQL with bounded lag.
+## 14. Testing and Delivery Requirements
 
-### Step 9: Implement query rules/cache reconciler
-Deliverables:
-- KV/service policy parsing for cache/routing rules.
-- Deterministic rule ID strategy and conflict handling.
-Acceptance:
-- Rule changes in Consul appear in ProxySQL and are promoted successfully.
+- Maintain interface contracts around:
+  - Consul clients/watchers
+  - ProxySQL repository and promotion APIs
+  - MySQL user source reader
+  - reconcilers/apply engines
+- Use DI to improve testability; include `samber/do`.
+- Integration test environment must include:
+  - `proxysql/proxysql` image for ProxySQL.
+  - three MySQL instances with replication established.
+  - Consul.
+- Include Makefile targets for common local workflows (build/test/integration up/down/scenario runs).
 
-### Step 10: Reliability and observability hardening
-Deliverables:
-- Metrics for watch lag, reconcile duration, apply counts, errors, promotions.
-- Structured logs for decision points and diffs.
-- Retry, jitter, and circuit-break behavior for control-plane outages.
-- `stats` mode metric export and runtime diagnostics.
-- LB-facing health endpoints that report config freshness and optional query-probe success.
-Acceptance:
-- Failure injection tests show bounded retries and no uncontrolled loops.
+## 15. Rollout and Migration Requirements
 
-### Step 11: Integration and end-to-end test suite
-Deliverables:
-- Docker compose integration environment (ProxySQL + MySQL nodes + Consul).
-- Scenario tests for topology flips, metadata change, user churn, and Consul outages.
-Acceptance:
-- CI suite passes and validates key invariants.
+- Support rollout with no-op mode first.
+- Replace existing consul-template and external reconciliation scripts once parity is demonstrated.
+- Preserve script-equivalent failover rebalance behavior in-agent before script removal.
+- Move toward durable ProxySQL state after rollout confidence (remove routine dependence on ProxySQL startup with `--initial`).
 
-### Step 12: Migration and rollout plan
-Deliverables:
-- Runbook for disabling consul-template and enabling agent mode.
-- Canary deployment procedure and rollback instructions.
-- ProxySQL startup flag migration plan (`--initial` removal after durability validation).
-Acceptance:
-- Canary success criteria met with no routing regressions.
+## 16. Clarifications Captured from Conversation
 
-## 10. Infrastructure Changes Needed Beyond Existing Notes
-1. Standardize and enforce DB node service metadata in Consul.
-2. Define Consul ACL policy/token for the agent (`service:read`, `node:read`, `key:read` for relevant prefixes).
-3. Create dedicated MySQL source user for user-sync reads with minimum grants.
-4. Create dedicated ProxySQL admin credential for agent writes (scoped operationally, rotated via secret manager).
-5. Add network policy/firewall rules from ProxySQL hosts to all upstream DB nodes for probe + user sync.
-6. Deploy agent service unit (systemd/Kubernetes) with restart policies and resource limits.
-7. Add monitoring/alerts for reconcile failures, stale state age, promotion failures, and degraded SQL connectivity.
-8. Decommission consul-template pipeline and existing scheduler script dependencies once parity is proven.
-9. After rollout validation, remove ProxySQL `--initial` startup flag to preserve local durable state across restarts.
-
-## 11. Risks and Mitigations
-Risk: split-brain writer perception during bootstrap.  
-Mitigation: rely on ProxySQL read_only/super_read_only checks (`check_type`) and keep `max_writers` guardrails.
-
-Risk: rapid Consul churn causing hot reconcile loops.  
-Mitigation: debounce window + rate limit + full periodic reconcile fallback.
-
-Risk: unintended user lockouts from sync mistakes.  
-Mitigation: dry-run mode, allowlist/denylist controls, staged rollout with shadow comparisons.
-
-Risk: ProxySQL non-standard SQL edges with sqlc.  
-Mitigation: strict separation between sqlc-generated CRUD and audited raw promotion command wrapper.
-
-Risk: LB health checks may mark nodes healthy while config is stale.  
-Mitigation: include explicit config-staleness checks in health endpoint and fail health when freshness SLO is exceeded.
-
-## 12. Open Questions and Required Consul Inputs
-Resolved from latest discussion:
-1. MySQL user source is default MySQL 8.0.40 system tables.
-2. `check_type` should match current sample behavior (`read_only`) for first pass.
-3. Hostgroup proliferation is static policy in agent configuration.
-4. User removal should be immediate from source-of-truth (no retention window).
-
-Still open:
-1. Password representation: should ProxySQL receive cleartext password, `caching_sha2_password` hash, `mysql_native_password` hash, or a per-plugin mapping?
-2. What is the required maximum propagation delay for user changes (target SLO)?
-3. Should agent write `SAVE ... TO DISK` on every successful reconcile, or checkpointed intervals only?
-4. If Consul is unavailable but ProxySQL is reachable, should agent freeze last good state, run periodic local reconciliation only, or fail health immediately?
-5. Should the first pass manage `proxysql_servers` cluster membership, or leave it unmanaged?
-6. Query-cache policy source: keep in Consul KV, or move to a different control plane?
-7. Should we preserve all static rules currently present in `sample.config`, or allow agent to own full `mysql_query_rules` table subsets only?
-8. Is orchestrator integration direct (API polling) or indirect via MySQL role indicators only?
-9. What rollout strategy is preferred: per-cluster canary, percentage rollout, or environment-tier rollout?
-
-Required from you to define new Consul DB service registrations:
-1. Confirm service name pattern: is it exactly one service name per DB cluster (for example `db-store-1`)?
-2. Confirm required metadata keys and units:
-   - `weight` (int)
-   - `max_connections` (int)
-   - `max_replication_lag` (seconds int)
-   - `check_type` (string; default `read_only`)
-   - `max_writers_in_group` (int)
-3. Confirm optional metadata keys to support now vs later:
-   - `maintenance_mode` (bool)
-   - `use_ssl` (bool)
-   - `role_preference` (string)
-4. Confirm where cluster-level fields live: repeated on each service instance metadata vs dedicated Consul KV path.
-
-## 13. Suggested First Implementation Slice
-Implement first in this order for fastest value with lowest risk:
-1. Step 1-4 (framework + ProxySQL access + promotion).
-2. Step 5 + Step 7 (service watch + server/hostgroup reconciliation).
-3. Step 8 (user sync).
-4. Step 9 (query caching reconciliation).
-
-This yields early replacement of consul-template server management while deferring the higher-risk user and cache policy layers.
-
-## 14. Source References
-- ProxySQL main runtime tables and semantics: https://proxysql.com/documentation/main-runtime/
-- ProxySQL admin schema and protocol behavior: https://proxysql.com/documentation/the-admin-schemas/
-- ProxySQL admin interface usage and 6032 details: https://proxysql.com/documentation/step-by-step-installation-guide/
-- ProxySQL monitor/read-only variables: https://proxysql.com/documentation/global-variables/mysql-monitor-variables/
-- ProxySQL admin password hashing notes: https://proxysql.com/documentation/global-variables/admin-variables/
-- Consul blocking query behavior: https://developer.hashicorp.com/consul/api-docs/features/blocking
-- Consul health service endpoint docs: https://developer.hashicorp.com/consul/api-docs/health
-- Consul catalog/service metadata docs: https://developer.hashicorp.com/consul/api-docs/catalog
-- Consul Go API (`QueryOptions`, `Health.Service`, `KV.List`): https://pkg.go.dev/github.com/hashicorp/consul/api
-- sqlc config and engine support: https://docs.sqlc.dev/en/latest/reference/config.html
-- sqlc query annotations: https://docs.sqlc.dev/en/latest/reference/query-annotations.html
-- sqlc database support matrix: https://docs.sqlc.dev/en/latest/reference/language-support.html
-- zerolog repository/docs: https://github.com/rs/zerolog
-- go mysql driver: https://github.com/go-sql-driver/mysql
+- Majority of agent behavior should be config-driven, not flag-driven.
+- No local SQLite cache for delayed user deletions.
+- Keep `sqlc` for ProxySQL table operations; remove only the SQLite-specific persistence path.
+- Agent must watch both topology events and do periodic polling/reconciliation.
+- Maintenance handling and server disappearance timers are required behaviors, not optional nice-to-haves.
