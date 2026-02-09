@@ -103,6 +103,7 @@ Expected DB service metadata includes:
 - optional maintenance/in-service signals
 
 `max_replication_lag` from Consul metadata must be applied into ProxySQL `mysql_servers`.
+`max_writers_in_group` must be enforced via writer hostgroup capacity controls compatible with ProxySQL 2.7.x (writer `mysql_hostgroup_attributes.max_num_online_servers`).
 
 ## 7. ProxySQL Ownership and Write Scope
 

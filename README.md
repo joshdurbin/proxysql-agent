@@ -141,7 +141,11 @@ Upstream DB Consul service metadata contract (required):
 - `weight`
 - `max_connections`
 - `max_replication_lag` (mapped to `mysql_servers.max_replication_lag`)
-- `max_writers_in_group` (mapped to `mysql_replication_hostgroups.max_writers`)
+- `max_writers_in_group` (mapped to writer `mysql_hostgroup_attributes.max_num_online_servers`)
+
+ProxySQL 2.7.x compatibility note:
+- `mysql_replication_hostgroups` does not expose a `max_writers` column in this runtime.
+- writer fan-in control is enforced through writer hostgroup attributes (`max_num_online_servers`) derived from `max_writers_in_group`.
 
 `mysql_source` supports either:
 - `username` + `password` (+ optional `database`, default `mysql`)
